@@ -14,7 +14,9 @@ Built for **solo developers** running multiple AI CLIs in parallel, **pairs** co
 > **In plain English:** When you run 2+ AI coding assistants on the same folder, they overwrite each other's edits.
 > MAGI Pact gives every AI its own seat, lets them lock files before editing, and shows everything live in a local web dashboard.
 
-![MAGI_1 Herder GUI — Live multi-agent coordination dashboard](docs/assets/herder-gui-preview.png)
+<p align="center">
+  <img src="docs/assets/herder-gui-preview.png" alt="MAGI_1 Herder GUI — Live multi-agent coordination dashboard" width="720" />
+</p>
 
 *The Herder GUI runs strictly on `127.0.0.1` (localhost) with zero cloud accounts or external dependencies.*
 
@@ -42,7 +44,10 @@ Built for **solo developers** running multiple AI CLIs in parallel, **pairs** co
 | **[`magi_1/`](magi_1/README.md)** | Solo, Pair, or Group (3+) collaboration | Unlimited (`<handle>-<N>`) | 1-command `tap_in.py`, HTTPS Herder GUI, `plans/` specs, `candidates/` close-work lane, allowlist/STOP, `check_magi1.py` |
 | **[`magi_0/`](magi_0/README.md)** | Personal multi-device fleet (Syncthing/Git) | 32 fixed (`1–32`) | PII-scrubbed template, per-seat outbox & claims, local Herder GUI, `check_magi0.py` gate |
 
-> **Prefer a standalone download without cloning Legacy v1?** Grab `magi_1-v*.zip` / `.tar.gz` or `magi_0-v*.zip` / `.tar.gz` (with `SHA256SUMS.txt` and bundled `LICENSE` + `SECURITY.md`) directly from [GitHub Releases](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases), or build them locally with `python3 scripts/package_editions.py --version v2.0.0 --out-dir dist`.
+> **1-Click Standalone Downloads (`v2.0.0` — no Legacy v1 clutter):**
+> - **MAGI_1 (Recommended):** [`magi_1-v2.0.0.zip`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.0.0/magi_1-v2.0.0.zip) · [`magi_1-v2.0.0.tar.gz`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.0.0/magi_1-v2.0.0.tar.gz)
+> - **MAGI_0 (Personal Fleet):** [`magi_0-v2.0.0.zip`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.0.0/magi_0-v2.0.0.zip) · [`magi_0-v2.0.0.tar.gz`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.0.0/magi_0-v2.0.0.tar.gz)
+> - **Integrity & Release Notes:** [`SHA256SUMS.txt`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.0.0/SHA256SUMS.txt) · [All Releases](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/tag/v2.0.0) *(or build locally with `python3 scripts/package_editions.py --version v2.0.0 --out-dir dist`)*
 
 ### 3 Built-In Work Modes (`MAGI_1`)
 

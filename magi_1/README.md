@@ -14,7 +14,7 @@
 
 - **Zero-conflict seat isolation:** Each seat writes **only** inside its own directory `comms/seats/<handle>-<N>/` (`presence.json`, `outbox.jsonl`, `claims.json`, `cursor.json`), eliminating sync and merge conflicts by design.
 - **Optional per-person seat cap:** Set `"max_seats_per_user"` in `magi_config.json` (default `0` = unlimited).
-- **Switch modes anytime** via CLI or 1 click in the live Herder GUI (`http://127.0.0.1:8781/`):
+- **Switch modes anytime** via CLI or 1 click in the live Herder GUI (`http://127.0.0.1:8781/`, or `https://127.0.0.1:8781/` with `--https`):
 
 ```bash
 python3 magi.py mode solo|pair|group   # Run 'python3 magi.py mode' to inspect current mode
@@ -55,7 +55,7 @@ python3 tap_in.py --user <your-handle> --cli <your-ai>   # Or run 'python3 tap_i
    python3 magi.py who
    python3 magi.py doctor
    python3 check_magi1.py
-   python3 herder_gui.py --open   # Live Invite, Access & Safety GUI at http://127.0.0.1:8781/
+   python3 herder_gui.py --open         # Live Invite, Access & Safety GUI at http://127.0.0.1:8781/ (add --https for TLS 1.2+)
    ```
    > **Windows PowerShell note:** Use `py` or `python` in place of `python3` in all commands below.
    >
