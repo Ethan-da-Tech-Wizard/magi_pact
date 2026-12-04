@@ -5,6 +5,17 @@ All notable changes to **MAGI Pact** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-04
+
+### Added
+- **Native Git & GitHub Flow Commands (`MAGI_1`)**: Added `magi.py branch <chunk> [--issue N] [--check]` for isolated seat branches and `magi.py pr-ready <chunk> [--issue N] [--out FILE]` for Pull Request readiness checks and structured PR summary generation.
+- **GitHub Flow Documentation & CI Template**: Added [`docs/GITHUB_FLOW.md`](docs/GITHUB_FLOW.md), [`magi_1/docs/GIT_AND_GITHUB_WORKFLOW.md`](magi_1/docs/GIT_AND_GITHUB_WORKFLOW.md), and drop-in PR gate workflow [`magi_1/templates/magi-pr-gate.yml`](magi_1/templates/magi-pr-gate.yml).
+- **Visual Assets**: Added a real zero-PII Herder GUI screenshot (`docs/assets/herder-gui-preview.png`) and self-contained vector hero banner (`docs/assets/magi-pact-hero.svg`).
+- **1-Click GitHub Template Integration**: Linked the live GitHub Template repository (`Ethan-da-Tech-Wizard/magi1-room-template`) directly from `README.md` for instant room creation.
+
+### Changed
+- **CI Workflows**: Upgraded GitHub Actions workflow dependencies (Dependabot PRs #1–#4 merged).
+
 ## [2.0.0] - 2026-12-03
 
 ### Added
@@ -34,5 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `FirmwareSafetyGate` pattern matching, `compiler_harness` timeout failure receipts, `reconcile_mesh_shards` return keys, `splits.py` overlap/SHA-256 metrics, and Lua read-only proxy metamethod closures.
 - Removed tracked live coordination state, neutralized local paths, and replaced contact addresses with GitHub Issues and private vulnerability reporting.
 
-[2.0.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/compare/9a03a1e...HEAD
+[2.1.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/compare/v2.0.0...v2.1.0
+[2.0.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/tag/v1.0.0

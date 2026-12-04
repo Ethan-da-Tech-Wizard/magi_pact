@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-label="MAGI Pact — Multi-AI and Multi-Human Coordination for Real Git Repos">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1220"/>
+      <stop offset="55%" stop-color="#0e172a"/>
+      <stop offset="100%" stop-color="#111c33"/>
+    </linearGradient>
+
+    <linearGradient id="borderGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#a78bfa" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.55"/>
+    </linearGradient>
+
+    <linearGradient id="titleAccent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+
+    <linearGradient id="shieldBorder" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#a78bfa"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+
+    <linearGradient id="shieldFill" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#172544"/>
+      <stop offset="100%" stop-color="#0d172b"/>
+    </linearGradient>
+
+    <linearGradient id="prFill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0c2d26"/>
+      <stop offset="100%" stop-color="#071e1a"/>
+    </linearGradient>
+
+    <radialGradient id="glowCyan" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glowViolet" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#a78bfa" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0"/>
+    </radialGradient>
+
+    <radialGradient id="glowEmerald" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#38bdf8" stroke-width="0.6" stroke-opacity="0.08"/>
+    </pattern>
+
+    <clipPath id="cardClip">
+      <rect x="8" y="8" width="1184" height="284" rx="20"/>
+    </clipPath>
+
+    <filter id="softGlow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="5" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Main Obsidian-Navy Card -->
+  <g clip-path="url(#cardClip)">
+    <rect x="8" y="8" width="1184" height="284" fill="url(#bgGrad)"/>
+    <rect x="8" y="8" width="1184" height="284" fill="url(#grid)"/>
+
+    <!-- Ambient Radial Accents -->
+    <circle cx="220" cy="90" r="240" fill="url(#glowCyan)"/>
+    <circle cx="910" cy="110" r="210" fill="url(#glowViolet)"/>
+    <circle cx="1090" cy="200" r="190" fill="url(#glowEmerald)"/>
+
+    <!-- Subtle Vertical Divider -->
+    <line x1="604" y1="44" x2="604" y2="256" stroke="#38bdf8" stroke-opacity="0.14" stroke-width="1" stroke-dasharray="4 6"/>
+  </g>
+
+  <!-- Crisp Outer Border -->
+  <rect x="8" y="8" width="1184" height="284" rx="20" fill="none" stroke="url(#borderGrad)" stroke-width="1.5"/>
+
+  <!-- LEFT SIDE: Identity & Pill Tags -->
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif">
+    <!-- Top Eyebrow -->
+    <circle cx="62" cy="64" r="4.5" fill="#34d399" filter="url(#softGlow)"/>
+    <text x="76" y="68" fill="#38bdf8" font-size="12" font-weight="700" letter-spacing="2.2">SOVEREIGN MULTI-AGENT COORDINATION</text>
+
+    <!-- Hero Title -->
+    <text x="56" y="136" font-size="58" font-weight="800" letter-spacing="-0.8">
+      <tspan fill="#f8fafc">MAGI </tspan><tspan fill="url(#titleAccent)">PACT</tspan>
+    </text>
+
+    <!-- Subtitle -->
+    <text x="56" y="174" fill="#cbd5e1" font-size="18.5" font-weight="500">Multi-AI &amp; Multi-Human Coordination for Real Git Repos</text>
+
+    <!-- Pill 1: Zero Dependencies -->
+    <g transform="translate(56, 206)">
+      <rect width="166" height="34" rx="17" fill="#0f213b" stroke="#38bdf8" stroke-opacity="0.55" stroke-width="1.2"/>
+      <circle cx="18" cy="17" r="4" fill="#38bdf8"/>
+      <text x="31" y="22" fill="#e0f2fe" font-size="13" font-weight="600">Zero Dependencies</text>
+    </g>
+
+    <!-- Pill 2: Local HTTPS GUI -->
+    <g transform="translate(234, 206)">
+      <rect width="154" height="34" rx="17" fill="#1b183a" stroke="#a78bfa" stroke-opacity="0.55" stroke-width="1.2"/>
+      <circle cx="18" cy="17" r="4" fill="#a78bfa"/>
+      <text x="31" y="22" fill="#ede9fe" font-size="13" font-weight="600">Local HTTPS GUI</text>
+    </g>
+
+    <!-- Pill 3: GitHub Flow Native -->
+    <g transform="translate(400, 206)">
+      <rect width="174" height="34" rx="17" fill="#0d2926" stroke="#34d399" stroke-opacity="0.55" stroke-width="1.2"/>
+      <circle cx="18" cy="17" r="4" fill="#34d399"/>
+      <text x="31" y="22" fill="#d1fae5" font-size="13" font-weight="600">GitHub Flow Native</text>
+    </g>
+  </g>
+
+  <!-- RIGHT SIDE: Architecture Flow Diagram -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace">
+    <!-- Flow Paths: Seats -> Shield -->
+    <path d="M 786 80 C 818 80, 820 132, 852 132" fill="none" stroke="#38bdf8" stroke-width="2" stroke-opacity="0.8"/>
+    <path d="M 786 150 L 852 150" fill="none" stroke="#a78bfa" stroke-width="2" stroke-opacity="0.85"/>
+    <path d="M 786 220 C 818 220, 820 168, 852 168" fill="none" stroke="#34d399" stroke-width="2" stroke-opacity="0.8"/>
+
+    <!-- Flow Path: Shield -> GitHub PR -->
+    <line x1="992" y1="150" x2="1032" y2="150" stroke="#34d399" stroke-width="2.5"/>
+    <polygon points="1036,150 1026,144 1026,156" fill="#34d399"/>
+
+    <!-- Seat 1: claude-code -->
+    <g transform="translate(632, 58)">
+      <rect width="154" height="44" rx="10" fill="#101d35" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.3"/>
+      <circle cx="18" cy="22" r="4.5" fill="#38bdf8"/>
+      <text x="32" y="26" fill="#f1f5f9" font-size="13.5" font-weight="600">claude-code</text>
+      <circle cx="154" cy="22" r="3.5" fill="#38bdf8"/>
+    </g>
+
+    <!-- Seat 2: codex -->
+    <g transform="translate(632, 128)">
+      <rect width="154" height="44" rx="10" fill="#161938" stroke="#a78bfa" stroke-opacity="0.6" stroke-width="1.3"/>
+      <circle cx="18" cy="22" r="4.5" fill="#a78bfa"/>
+      <text x="32" y="26" fill="#f1f5f9" font-size="13.5" font-weight="600">codex</text>
+      <circle cx="154" cy="22" r="3.5" fill="#a78bfa"/>
+    </g>
+
+    <!-- Seat 3: gemini-cli -->
+    <g transform="translate(632, 198)">
+      <rect width="154" height="44" rx="10" fill="#0d2528" stroke="#34d399" stroke-opacity="0.6" stroke-width="1.3"/>
+      <circle cx="18" cy="22" r="4.5" fill="#34d399"/>
+      <text x="32" y="26" fill="#f1f5f9" font-size="13.5" font-weight="600">gemini-cli</text>
+      <circle cx="154" cy="22" r="3.5" fill="#34d399"/>
+    </g>
+
+    <!-- Center Node: Claim Lock & Plan Shield -->
+    <g transform="translate(852, 74)">
+      <rect width="140" height="152" rx="16" fill="url(#shieldFill)" stroke="url(#shieldBorder)" stroke-width="1.8" filter="url(#softGlow)"/>
+      <!-- Entry Dots -->
+      <circle cx="0" cy="58" r="3.5" fill="#38bdf8"/>
+      <circle cx="0" cy="76" r="3.5" fill="#a78bfa"/>
+      <circle cx="0" cy="94" r="3.5" fill="#34d399"/>
+      <circle cx="140" cy="76" r="3.5" fill="#34d399"/>
+
+      <!-- Shield Icon -->
+      <path d="M 70 22 L 96 32 L 96 54 C 96 71 85 84 70 90 C 55 84 44 71 44 54 L 44 32 Z"
+            fill="#0b1528" stroke="url(#shieldBorder)" stroke-width="2"/>
+      <!-- Lock Shackle -->
+      <path d="M 62 52 L 62 46 C 62 41.5 65.5 38 70 38 C 74.5 38 78 41.5 78 46 L 78 52"
+            fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round"/>
+      <!-- Lock Body -->
+      <rect x="59" y="52" width="22" height="17" rx="3.5" fill="#38bdf8" fill-opacity="0.2" stroke="#34d399" stroke-width="1.8"/>
+      <circle cx="70" cy="60.5" r="2.2" fill="#34d399"/>
+
+      <!-- Labels -->
+      <text x="70" y="116" text-anchor="middle" fill="#f8fafc" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13.5" font-weight="700">Claim Lock</text>
+      <text x="70" y="134" text-anchor="middle" fill="#38bdf8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="600">&amp; Plan Shield</text>
+    </g>
+
+    <!-- Output Node: GitHub PR Check Badge -->
+    <g transform="translate(1038, 98)">
+      <rect width="122" height="104" rx="16" fill="url(#prFill)" stroke="#34d399" stroke-width="1.8" filter="url(#softGlow)"/>
+      <circle cx="61" cy="38" r="18" fill="#34d399" fill-opacity="0.18" stroke="#34d399" stroke-width="1.8"/>
+      <path d="M 53 38 L 59 44 L 70 32" fill="none" stroke="#34d399" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/>
+      <text x="61" y="74" text-anchor="middle" fill="#ecfdf5" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14" font-weight="700">GitHub PR ✓</text>
+      <text x="61" y="91" text-anchor="middle" fill="#6ee7b7" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11" font-weight="600">Zero Conflicts</text>
+    </g>
+  </g>
+</svg>
