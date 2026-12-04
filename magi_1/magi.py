@@ -57,6 +57,13 @@ CONFIG_FILE: Path = ROOT_DIR / "magi_config.json"
 # Default inactivity timeout in minutes (2 hours = 120 minutes) before force-leave.
 DEFAULT_IDLE_TIMEOUT_MINUTES: int = 120
 
+# Built-in collaboration modes mapping mode name -> default max distinct humans (0 = unlimited).
+COLLAB_MODES: Dict[str, int] = {
+    "solo": 1,
+    "pair": 2,
+    "group": 0,
+}
+
 # Strict claim TTL bounds in minutes (1 minute to 24 hours).
 MIN_CLAIM_TTL_MINUTES: int = 1
 MAX_CLAIM_TTL_MINUTES: int = 1440
@@ -285,7 +292,10 @@ def load_config() -> Dict[str, Any]:
         "room_name": "MAGI_1",
         "protocol_version": "2.0.0",
         "seat_mode": "unlimited_namespaced",
+        "collaboration_mode": "group",
+        "max_humans": 0,
         "max_seats_per_user": 0,
+        "invite_only": False,
         "idle_timeout_minutes": DEFAULT_IDLE_TIMEOUT_MINUTES,
         "default_claim_ttl_minutes": 60,
         "require_pseudocode_plan": True,
@@ -511,6 +521,63 @@ def check_stop_brake(allow_when_stopped: bool = False) -> None:
             "STOP ACTIVE: comms/STOP exists. All mutating work is paused. "
             "Run 'python3 magi.py stop --clear' when ready to resume."
         )
+
+
+def get_active_humans(idle_limit: Optional[int] = None) -> Set[str]:
+    """Return the set of distinct non-stale active human handles in the room.
+
+    Args:
+        idle_limit: Optional idle timeout override in minutes.
+
+    Returns:
+        Set[str]: Lowercase handles with at least one non-stale active seat.
+    """
+    cfg = load_config()
+    limit = int(idle_limit if idle_limit is not None else cfg.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES))
+    blocked = load_blocked_handles()
+    humans: Set[str] = set()
+    for seat_id, presence in iter_all_seats():
+        if presence.get("status") != "active" or is_seat_stale(presence, limit):
+            continue
+        owner = seat_id.rsplit("-", 1)[0].lower() if "-" in seat_id else str(presence.get("handle", "")).lower()
+        if owner and owner not in blocked:
+            humans.add(owner)
+    return humans
+
+
+def set_collaboration_mode(mode: str, max_humans: Optional[int] = None) -> Dict[str, Any]:
+    """Switch the room between solo (1), pair (2), and group (3+ unlimited) modes.
+
+    Atomically persists collaboration_mode and max_humans in magi_config.json.
+
+    Args:
+        mode: One of 'solo', 'pair', or 'group'.
+        max_humans: Optional explicit cap override (group defaults to 0 = unlimited).
+
+    Returns:
+        Dict[str, Any]: Updated configuration dictionary.
+
+    Raises:
+        SystemExit: If mode is unknown or max_humans is invalid.
+    """
+    # Step 1: Validate collaboration mode name.
+    clean_mode = mode.strip().lower()
+    if clean_mode not in COLLAB_MODES:
+        raise SystemExit(f"Error: invalid mode '{mode}'. Choose from: solo, pair, group.")
+    # Step 2: Determine max distinct humans cap for this mode.
+    cap = COLLAB_MODES[clean_mode] if max_humans is None else int(max_humans)
+    if cap < 0:
+        raise SystemExit("Error: --max-humans must be >= 0 (0 means unlimited).")
+    if clean_mode == "solo":
+        cap = 1
+    elif clean_mode == "pair":
+        cap = 2
+    # Step 3: Persist updated config atomically.
+    cfg = load_config()
+    cfg["collaboration_mode"] = clean_mode
+    cfg["max_humans"] = cap
+    atomic_write_json(CONFIG_FILE, cfg)
+    return cfg
 
 
 def load_allowlist_handles() -> Set[str]:
@@ -924,6 +991,21 @@ def cmd_sit(args: argparse.Namespace) -> int:
             raise SystemExit(
                 f"Invite-only room: handle '{handle}' is not in comms/ALLOWLIST.txt. "
                 "Ask the host to approve your handle via the Herder GUI or 'python3 magi.py allow <handle>'."
+            )
+
+    # Step 1c: Enforce solo (1), pair (2), or group (3+ / unlimited) human cap.
+    collab_mode = str(config.get("collaboration_mode", "group")).lower()
+    default_cap = COLLAB_MODES.get(collab_mode, 0)
+    raw_cap = config.get("max_humans", default_cap)
+    max_humans = int(default_cap if raw_cap is None else raw_cap)
+    if max_humans > 0:
+        active_humans = get_active_humans(idle_limit)
+        if handle not in active_humans and len(active_humans) >= max_humans:
+            current_list = ", ".join(sorted(active_humans))
+            raise SystemExit(
+                f"Room mode '{collab_mode}' allows at most {max_humans} human(s) "
+                f"(currently active: {current_list}). "
+                "Switch to 'pair' or 'group' via 'python3 magi.py mode group' or the Herder GUI."
             )
 
     # Step 2: Check optional max_seats_per_user soft cap without mutating peer seats.
@@ -1781,6 +1863,31 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_mode(args: argparse.Namespace) -> int:
+    """View or switch MAGI_1 collaboration mode (solo, pair, or group).
+
+    Args:
+        args: Parsed CLI arguments (mode, max_humans).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    ensure_layout()
+    if not args.mode:
+        cfg = load_config()
+        mode = str(cfg.get("collaboration_mode", "group"))
+        cap = int(cfg.get("max_humans", COLLAB_MODES.get(mode, 0)) or 0)
+        cap_label = "unlimited (3+)" if cap == 0 else str(cap)
+        humans = sorted(get_active_humans())
+        print(f"Collaboration mode: {mode} (max humans: {cap_label}; active humans: {len(humans)})")
+        return 0
+    check_stop_brake()
+    updated = set_collaboration_mode(args.mode, args.max_humans)
+    cap_label = "unlimited (3+)" if updated["max_humans"] == 0 else str(updated["max_humans"])
+    print(f"Switched MAGI_1 to '{updated['collaboration_mode']}' mode (max humans: {cap_label}).")
+    return 0
+
+
 def cmd_allow(args: argparse.Namespace) -> int:
     """Add or remove an approved handle in comms/ALLOWLIST.txt for invite-only mode.
 
@@ -2029,6 +2136,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_stop.add_argument("--clear", action="store_true", help="Clear comms/STOP")
     p_stop.add_argument("--reason", default="", help="Reason for activating STOP")
     p_stop.set_defaults(func=cmd_stop)
+
+    p_mode = sub.add_parser("mode", help="View or set collaboration mode: solo (1), pair (2), or group (3+).")
+    p_mode.add_argument("mode", nargs="?", choices=["solo", "pair", "group"], default=None, help="Target collaboration mode")
+    p_mode.add_argument("--max-humans", type=int, default=None, help="Optional cap override for group mode (0=unlimited)")
+    p_mode.set_defaults(func=cmd_mode)
 
     p_allow = sub.add_parser("allow", help="Approve or remove a handle in comms/ALLOWLIST.txt.")
     p_allow.add_argument("handle", help="Human handle to approve or remove")

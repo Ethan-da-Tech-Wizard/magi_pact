@@ -4,6 +4,24 @@ Because `magi_1/` is a **plain, conflict-free folder** (every person's AI writes
 
 ---
 
+## 3 Work Modes (`Solo` · `Pair` · `Group 3+`)
+
+| Mode | Value | Humans | AI Seats | Best For |
+| --- | --- | --- | --- | --- |
+| **Solo** | `solo` | **1 human** | 1 or more AI seats (`alice-1`, `alice-2`, ...) with zero file overwrites | One person coordinating multiple AIs safely |
+| **Pair** | `pair` | **2 humans** | Unlimited `<handle>-<N>` seats per person | 2 humans + their AIs collaborating 1-on-1 |
+| **Group 3+** | `group` | **3+ humans** | Unlimited `<handle>-<N>` seats | Clubs, hackathons, and open-source teams |
+
+Switch modes in 1 command from inside `magi_1/`:
+
+```bash
+python3 magi.py mode solo|pair|group
+```
+
+It is also a **1-click switcher** inside the local **Herder GUI** (`http://127.0.0.1:8781/`).
+
+---
+
 ## Managing Invites with the Herder GUI (Recommended)
 
 The fastest, easiest way to invite collaborators and manage a live room is the local **Herder GUI** (stdlib-only, bound strictly to `127.0.0.1`):
@@ -27,6 +45,7 @@ The fastest, easiest way to invite collaborators and manage a live room is the l
 
 ### Host Controls Built Into `http://127.0.0.1:8781/`
 
+- **1-Click Work Mode Switcher (`Solo` · `Pair` · `Group 3+`):** Switch between 1-human Solo, 2-human Pair, and 3+ Group modes (same as `python3 magi.py mode solo|pair|group`) and view the live active human count.
 - **Open vs. Invite-Only Toggle (`comms/ALLOWLIST.txt`):** Switch between open access and an allowlisted room in one click, and manage approved handles directly in the GUI.
 - **Auto-Approve Guest:** Automatically adds a guest handle to `comms/ALLOWLIST.txt` when generating an Invite Card.
 - **1-Click Kick / Block / Unblock:** Force-release, block (`comms/BLOCKED.txt`), or unblock seats right on each live seat card.

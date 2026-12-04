@@ -365,14 +365,26 @@
   </section>
 
   <section class="stats" aria-label="Room summary">
-    <div class="stat"><div class="stat-label">Plugged In (Active)</div><div class="stat-value" id="activeCount">0</div></div>
+    <div class="stat"><div class="stat-label">Plugged In (Seats / Humans)</div><div class="stat-value" id="activeCount">0</div></div>
+    <div class="stat"><div class="stat-label">Collaboration Mode</div><div class="stat-value" id="collabModeStat">GROUP</div></div>
     <div class="stat"><div class="stat-label">Stale / Plugged Out</div><div class="stat-value" id="releasedCount">0</div></div>
     <div class="stat"><div class="stat-label">Active File Claims</div><div class="stat-value" id="claimCount">0</div></div>
     <div class="stat"><div class="stat-label">Idle Law</div><div class="stat-value" id="idleLaw">2h</div></div>
   </section>
 
-  <h2>Room Access &amp; Allowlist</h2>
+  <h2>Room Access, Mode &amp; Allowlist</h2>
   <section class="panel" aria-label="Room Access and Allowlist">
+    <div class="access-header" style="margin-bottom:14px;">
+      <div class="action-row">
+        <span><strong>Team Size Mode:</strong></span>
+        <span id="collabBadge" class="badge active">Group (3+ Unlimited)</span>
+      </div>
+      <div class="controls">
+        <button type="button" id="btnModeSolo" onclick="setCollabMode('solo')">Solo (1)</button>
+        <button type="button" id="btnModePair" onclick="setCollabMode('pair')">Pair (2)</button>
+        <button type="button" id="btnModeGroup" onclick="setCollabMode('group')">Group (3+)</button>
+      </div>
+    </div>
     <div class="access-header">
       <div class="action-row">
         <span><strong>Room Mode:</strong></span>
@@ -603,6 +615,29 @@
       }
     }
 
+    async function setCollabMode(mode) {
+      const statusEl = document.getElementById("allowStatus");
+      try {
+        const res = await fetch("/api/collab_mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Failed to update collaboration mode.";
+          return;
+        }
+        statusEl.className = "status-msg";
+        statusEl.textContent = `Switched to ${data.collaboration_mode.toUpperCase()} mode.`;
+        await refresh();
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Error contacting local Herder server.";
+      }
+    }
+
     async function toggleInviteMode() {
       const statusEl = document.getElementById("allowStatus");
       try {
@@ -807,7 +842,17 @@
           `).join("");
         }
 
-        document.getElementById("activeCount").textContent = data.active_count ?? 0;
+        const activeHumans = Array.isArray(data.active_humans) ? data.active_humans.length : 0;
+        document.getElementById("activeCount").textContent = `${data.active_count ?? 0} / ${activeHumans}`;
+        const cmode = String(data.collaboration_mode || "group").toLowerCase();
+        const modeLabels = { solo: "Solo (1 Human)", pair: "Pair (2 Humans)", group: "Group (3+ Unlimited)" };
+        document.getElementById("collabModeStat").textContent = cmode.toUpperCase();
+        const collabBadge = document.getElementById("collabBadge");
+        collabBadge.textContent = modeLabels[cmode] || cmode.toUpperCase();
+        collabBadge.className = cmode === "solo" ? "badge released" : (cmode === "pair" ? "badge warn" : "badge active");
+        document.getElementById("btnModeSolo").className = cmode === "solo" ? "ok" : "";
+        document.getElementById("btnModePair").className = cmode === "pair" ? "ok" : "";
+        document.getElementById("btnModeGroup").className = cmode === "group" ? "ok" : "";
         const staleCount = data.stale_count ?? 0;
         const relCount = data.released_count ?? 0;
         document.getElementById("releasedCount").textContent = staleCount > 0

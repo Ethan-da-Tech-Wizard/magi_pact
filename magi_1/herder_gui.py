@@ -821,10 +821,19 @@ def build_state_snapshot() -> Dict[str, Any]:
     seats_out.sort(key=lambda s: (status_rank.get(s["status"], 2), s["seat_id"]))
     recent_events = [_sanitize_event(ev) for ev in magi.collect_room_events()[-20:]]
 
+    collab_mode = str(config.get("collaboration_mode", "group")).lower()
+    default_cap = magi.COLLAB_MODES.get(collab_mode, 0)
+    raw_cap = config.get("max_humans", default_cap)
+    max_humans = int(default_cap if raw_cap is None else raw_cap)
+    active_humans = sorted(magi.get_active_humans(idle_limit))
+
     return {
         "room": magi.sanitize_display_text(config.get("room_name", "MAGI_1"), max_chars=64),
         "stop_active": magi.STOP_FILE.exists(),
         "invite_only": bool(config.get("invite_only", False)),
+        "collaboration_mode": collab_mode,
+        "max_humans": max_humans,
+        "active_humans": active_humans,
         "allowlist": sorted(magi.load_allowlist_handles()),
         "idle_timeout_minutes": idle_limit,
         "active_count": active_count,
@@ -1069,6 +1078,21 @@ class HerderHandler(BaseHTTPRequestHandler):
                     unblock=bool(body.get("unblock", False)),
                 )
                 self._send_json({"blocked_handles": blocked_handles})
+                return
+
+            if self.path == "/api/collab_mode":
+                # Validate and atomically switch between solo (1), pair (2), and group (3+).
+                raw_mode = str(body.get("mode", "")).strip().lower()
+                if raw_mode not in magi.COLLAB_MODES:
+                    raise ValueError("Field 'mode' must be 'solo', 'pair', or 'group'.")
+                # Persist updated collaboration_mode and max_humans in magi_config.json.
+                updated_cfg = magi.set_collaboration_mode(raw_mode)
+                self._send_json(
+                    {
+                        "collaboration_mode": updated_cfg["collaboration_mode"],
+                        "max_humans": updated_cfg["max_humans"],
+                    }
+                )
                 return
 
             if self.path in ("/api/access_mode", "/api/invite_mode"):

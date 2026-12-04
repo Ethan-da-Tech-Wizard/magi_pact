@@ -4,12 +4,33 @@
 
 ---
 
-## How Many Seats Are There?
+## How Many Seats Are There? (Solo, Pair, or Group 3+)
 
-- **Unlimited dynamic seats.** Every person's AI takes a namespaced seat `<handle>-<N>` (for example: `alex-1`, `alex-2`, `sam-1`, `jordan-1`).
+- **Three built-in collaboration modes** (switchable in 1 click inside `herder_gui.py` or via `python3 magi.py mode solo|pair|group`):
+  - **Solo (`solo`):** 1 human + as many of your own AIs as you want (`alex-1`, `alex-2`, ...).
+  - **Pair (`pair`):** Up to 2 humans + their AIs working side-by-side.
+  - **Group (`group`, default):** **3+ unlimited humans** + unlimited dynamic seats (`<handle>-<N>`).
 - Each seat writes **only** inside its own directory `comms/seats/<handle>-<N>/` (`presence.json`, `outbox.jsonl`, `claims.json`, `cursor.json`).
 - Because two people never write to the same comms or claims file, **sync and merge conflicts are eliminated by design**.
 - Want to cap seats per person? Set `"max_seats_per_user"` in `magi_config.json` (default `0` = unlimited).
+
+---
+
+## 3 Work Modes (`Solo` · `Pair` · `Group 3+`)
+
+| Mode | Value | Humans | AI Seats | Best For |
+| --- | --- | --- | --- | --- |
+| **Solo** | `solo` | **1 human** | 1 or more AI seats (`alice-1`, `alice-2`, ...) with zero file overwrites | One developer running multiple AI coding agents in parallel |
+| **Pair** | `pair` | **2 humans** | Unlimited `<handle>-<N>` seats per person | 2 humans + their AIs collaborating 1-on-1 |
+| **Group 3+** | `group` | **3+ humans** | Unlimited `<handle>-<N>` seats | Clubs, hackathons, classrooms, and open-source teams |
+
+Switch modes anytime with 1 command:
+
+```bash
+python3 magi.py mode solo|pair|group   # Run 'python3 magi.py mode' to inspect current mode
+```
+
+> **Herder GUI:** You can also switch between **Solo (1)**, **Pair (2)**, and **Group (3+)** with a single click inside the live Herder GUI (`http://127.0.0.1:8781/`).
 
 ---
 
@@ -64,10 +85,11 @@ python3 tap_in.py --user <your-handle> --cli <your-ai>   # Or run 'python3 tap_i
 
 ---
 
-## CLI Cheat Sheet (All 18 `magi.py` Commands + Tap-In, Herder GUI & Gate)
+## CLI Cheat Sheet (All 19 `magi.py` Commands + Tap-In, Herder GUI & Gate)
 
 | Command | Example | What It Does |
 | --- | --- | --- |
+| `mode` | `python3 magi.py mode solo\|pair\|group` | View or switch the room work mode (`solo` = 1 human, `pair` = 2 humans, `group` = 3+ humans). |
 | `sit` | `python3 magi.py sit --user alex --cli claude` | Take the next open seat (`<handle>-<N>`) and save local token in `.magi_local/`. |
 | `leave` | `python3 magi.py leave` | Release your seat and clear all of its active claims. |
 | `who` | `python3 magi.py who` | List all active and released seats in the room. |

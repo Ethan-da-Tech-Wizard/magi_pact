@@ -829,6 +829,34 @@ class TestMagi1Engine(unittest.TestCase):
         finally:
             magi.ALLOWLIST_FILE = orig_allow
 
+    def test_solo_pair_and_group_collaboration_modes(self) -> None:
+        """Verify solo (1), pair (2), and group (3+ unlimited) human caps.
+
+        Confirms a single human can still open multiple AI seats in solo/pair
+        mode while additional humans beyond the mode cap fail closed.
+        """
+        # Step 1: Switch to solo mode (max 1 human).
+        self.assertEqual(self._run_cli(["mode", "solo"])[0], 0)
+        self.assertEqual(self._run_cli(["sit", "--user", "alice", "--cli", "claude"])[0], 0)
+        # Same human can still open a 2nd AI seat in solo mode.
+        self.assertEqual(self._run_cli(["sit", "--user", "alice", "--cli", "codex"])[0], 0)
+        # Second human is rejected in solo mode.
+        with self.assertRaises(SystemExit):
+            self._run_cli(["sit", "--user", "bob", "--cli", "gemini"])
+
+        # Step 2: Switch to pair mode (max 2 humans).
+        self.assertEqual(self._run_cli(["mode", "pair"])[0], 0)
+        self.assertEqual(self._run_cli(["sit", "--user", "bob", "--cli", "gemini"])[0], 0)
+        # Third human is rejected in pair mode.
+        with self.assertRaises(SystemExit):
+            self._run_cli(["sit", "--user", "charlie", "--cli", "claude"])
+
+        # Step 3: Switch to group mode (3+ unlimited humans).
+        self.assertEqual(self._run_cli(["mode", "group"])[0], 0)
+        self.assertEqual(self._run_cli(["sit", "--user", "charlie", "--cli", "claude"])[0], 0)
+        self.assertEqual(self._run_cli(["sit", "--user", "dana", "--cli", "codex"])[0], 0)
+        self.assertEqual(len(magi.get_active_humans()), 4)
+
     def test_rule16_compliance_of_magi1_sources(self) -> None:
         """Verify magi.py and check_magi1.py themselves pass Rule 16 (>=25% comments).
 
