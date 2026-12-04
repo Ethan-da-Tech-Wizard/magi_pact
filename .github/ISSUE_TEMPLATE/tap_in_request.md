@@ -1,6 +1,6 @@
 ---
 name: Request to Tap Into MAGI_1
-about: Ask to join a live MAGI_1 multi-human AI collaboration room
+about: Ask to join a live MAGI_1 multi-human AI collaboration room.
 title: "[Tap-In] <your-handle> — <what you want to build>"
 labels: ["tap-in"]
 ---

@@ -11,6 +11,13 @@
 
 Built for **solo developers** running multiple AI CLIs in parallel, **pairs** collaborating 1-on-1, and **groups (3+ humans)** using **Claude Code, Codex, Gemini CLI, Cursor, Antigravity, or local LLMs**. MAGI Pact gives every agent a single-writer seat directory, mandatory pseudocode-first plans, explicit file claims with a zero-overwrite `candidates/` lane, and automated local security/quality gates—running on pure Python 3.9+ standard library over Git, Syncthing, or LAN.
 
+> **In plain English:** When you run 2+ AI coding assistants on the same folder, they overwrite each other's edits.
+> MAGI Pact gives every AI its own seat, lets them lock files before editing, and shows everything live in a local web dashboard.
+
+![MAGI_1 Herder GUI — Live multi-agent coordination dashboard](docs/assets/herder-gui-preview.png)
+
+*The Herder GUI runs strictly on `127.0.0.1` (localhost) with zero cloud accounts or external dependencies.*
+
 ---
 
 ## Why MAGI Pact vs. Ad-Hoc Multi-Agent Setups
@@ -30,10 +37,10 @@ Built for **solo developers** running multiple AI CLIs in parallel, **pairs** co
 
 **Prerequisites:** Python **3.9+** and **Git** (zero `pip install` packages required). Clone this repository and copy **either** standalone kit:
 
-| Edition | Best For | Seats | Conflict Protection | Key Capabilities |
-| --- | --- | --- | --- | --- |
-| **[`magi_1/`](magi_1/README.md)** | **Solo, Pair, or Group (3+)** collaboration with other people & their AIs | **Unlimited** (`<handle>-<N>`, optional per-user cap in `magi_config.json`) | Per-seat `comms/seats/<handle>-<N>/` + **`candidates/` close-work lane** | `tap_in.py` 1-command onboarding, `herder_gui.py` loopback dashboard (`--https` TLS 1.2+), `plans/` pseudocode-first specs, `JOIN_PROMPT.md`, `invite`, `sync`, `block`, `STOP`, `check_magi1.py` gate |
-| **[`magi_0/`](magi_0/README.md)** | **Your own multi-device fleet** (desktop + laptops synced via Syncthing/Git) | **32 seats** (`1–32`, first-come, first-served; no orchestrator) | Per-seat `comms/agentN/` outbox & claims | PII-scrubbed personal fleet template, `sit`/`send`/`inbox`/`claim`/`heartbeat`/`reap`/`stop`, local `.magi_local/` tokens, `herder_gui.py` (`127.0.0.1:8780`), `check_magi0.py` gate |
+| Edition | Best For | Seats | Highlights |
+| --- | --- | --- | --- |
+| **[`magi_1/`](magi_1/README.md)** | Solo, Pair, or Group (3+) collaboration | Unlimited (`<handle>-<N>`) | 1-command `tap_in.py`, HTTPS Herder GUI, `plans/` specs, `candidates/` close-work lane, allowlist/STOP, `check_magi1.py` |
+| **[`magi_0/`](magi_0/README.md)** | Personal multi-device fleet (Syncthing/Git) | 32 fixed (`1–32`) | PII-scrubbed template, per-seat outbox & claims, local Herder GUI, `check_magi0.py` gate |
 
 > **Prefer a standalone download without cloning Legacy v1?** Grab `magi_1-v*.zip` / `.tar.gz` or `magi_0-v*.zip` / `.tar.gz` (with `SHA256SUMS.txt` and bundled `LICENSE` + `SECURITY.md`) directly from [GitHub Releases](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases), or build them locally with `python3 scripts/package_editions.py --version v2.0.0 --out-dir dist`.
 
@@ -101,32 +108,14 @@ Every seat writes exclusively to its own directory under `comms/seats/<handle>-<
 
 ```mermaid
 flowchart TD
-    subgraph Participants ["Humans + AI CLIs (Claude Code, Codex, Gemini CLI, Cursor, Antigravity, Local LLMs)"]
-        SeatA["Human A + AI Seat (alice-1)"]
-        SeatB["Human B + AI Seat (bob-1)"]
-        Host["Room Host + Local HTTPS Herder GUI (127.0.0.1:8781, TLS 1.2+)"]
-    end
+    Agents["Humans + AI Seats (Claude, Codex, Gemini, Cursor, Local)"]
+    Host["Host + Local HTTPS Herder GUI (127.0.0.1)"]
+    Room["Shared MAGI_1 Room (seats/, plans/, candidates/, workspace/)"]
+    Sync["Sync Layer (Git / GitHub HTTPS · Syncthing · LAN)"]
 
-    subgraph RoomState ["Shared MAGI_1 Room Folder"]
-        Seats["Single-Writer Seat Directories (comms/seats/<handle>-<N>/)"]
-        Plans["Pseudocode-First Specs (plans/<chunk>.md)"]
-        Candidates["Zero-Overwrite Close-Work Lane (candidates/<seat>/<chunk>/)"]
-        Workspace["Project Code & Safety Gate (workspace/ + check_magi1.py)"]
-    end
-
-    subgraph SyncLayer ["Transport-Agnostic Sync Layer"]
-        Sync["Git / GitHub HTTPS · Syncthing · LAN"]
-    end
-
-    SeatA <-->|"presence, outbox, claims"| Seats
-    SeatB <-->|"presence, outbox, claims"| Seats
-    SeatA -->|"plan before claim"| Plans
-    SeatB -->|"plan before claim"| Plans
-    SeatA <-->|"non-overlapping claims"| Workspace
-    SeatB -->|"overlapping file + BASE_SHA256"| Candidates
-    Candidates -->|"diff & merge"| Workspace
-    Host <-->|"mode, allowlist, kick/block, STOP, gate"| RoomState
-    RoomState <-->|"conflict-free file sync"| Sync
+    Agents <-->|"plans, claims & candidates"| Room
+    Host <-->|"mode, allowlist, STOP & gate"| Room
+    Room <-->|"conflict-free file sync"| Sync
 ```
 
 ---
