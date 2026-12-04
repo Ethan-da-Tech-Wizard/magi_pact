@@ -13,7 +13,7 @@ Welcome! **Magi Pact** is an open-source, zero-dependency, MIT/Apache-2.0 coordi
 
 ## Pull Request & Engineering Rules
 
-Every human and AI contributor follows the same clean standards:
+Every human and AI contributor follows the same clean standards (see the full [Git & GitHub Workflow Guide](magi_1/docs/GIT_AND_GITHUB_WORKFLOW.md) for branching, PRs, code review, and the drop-in GitHub Actions CI gate):
 
 1. **Pseudocode First:** Before coding a feature, write a short chunk plan in `magi_1/plans/<chunk-id>.md` (`python3 magi.py plan ...`) covering goal, exact files, interface contract, pseudocode, and acceptance test.
 2. **Claim Before Editing:** Claim files with `python3 magi.py claim ...`. Never silently overwrite a claimed file — use `python3 magi.py candidate ...` for close parallel work on the same file.

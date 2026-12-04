@@ -1,0 +1,55 @@
+# ==============================================================================
+# MAGI_1 PR Gate — Drop-In GitHub Actions Workflow Template
+# ==============================================================================
+# Copy this file into your project at:
+#   .github/workflows/magi-pr-gate.yml
+#
+# What it enforces on every Pull Request and push to main:
+#   - Rule 16 self-documenting Python headers and comment density
+#   - Zero cross-seat file claim collisions and symlink safety
+#   - Zero PII / secret leakage
+#   - Zero-dependency binary/dropper threat & optional YARA checks
+#   - MASTER_HANDOFF.md word budget
+#
+# Path note:
+#   - By default, this template assumes MAGI_1 lives in a `magi_1/` subfolder
+#     at the root of your repository (`python3 magi_1/check_magi1.py --skip-tests`).
+#   - If you placed the contents of `magi_1/` directly at your repository root,
+#     change the command below to:
+#       python3 check_magi1.py --skip-tests
+#   - If you placed MAGI_1 in a custom subfolder (e.g., `tools/magi_1/`),
+#     change the command below to:
+#       python3 tools/magi_1/check_magi1.py --skip-tests
+#   - To also run the MAGI_1 unit test suite in CI, remove `--skip-tests`.
+# ==============================================================================
+
+name: MAGI_1 PR Gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Least-privilege token scope: read-only repository contents.
+permissions:
+  contents: read
+
+jobs:
+  magi-gate:
+    name: MAGI_1 Static Quality, Collision, PII & Threat Gate
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run MAGI_1 PR Gate
+        # Adjust the path if MAGI_1 is at the repo root (`check_magi1.py`)
+        # or inside another subfolder (e.g., `tools/magi_1/check_magi1.py`).
+        run: python3 magi_1/check_magi1.py --skip-tests

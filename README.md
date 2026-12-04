@@ -98,7 +98,12 @@ Sync `./my_personal_fleet` across your own machines using Syncthing (keep `.stig
 
 *Networks & Cellular:* `python3 magi.py sync` uses standard outbound HTTPS (`443`) to GitHub, working behind cellular hotspots, CGNAT, and campus Wi-Fi with zero port-forwarding.
 
+> **Normal Git & GitHub Flow:** Working in a standard GitHub repo with Issues, branches, and Pull Requests?
+> Use `python3 magi.py branch <chunk> --issue 42` to work on an isolated seat branch and `python3 magi.py pr-ready <chunk> --issue 42` to open a PR instead of pushing to `main`.
+> Full guide: [`docs/GITHUB_FLOW.md`](docs/GITHUB_FLOW.md).
+
 ### Key Guides
+- **Normal Git & GitHub Flow (Branches, Issues & PRs):** [`docs/GITHUB_FLOW.md`](docs/GITHUB_FLOW.md)
 - **60-Second AI Bootstrap Prompt:** [`magi_1/JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md)
 - **Connecting Peers (GitHub, Syncthing, LAN):** [`magi_1/docs/CONNECTING_PEERS.md`](magi_1/docs/CONNECTING_PEERS.md)
 - **Git & GitHub Workflow Guide (Solo / Pair / Group 1:1 Mapping):** [`docs/GIT_AND_GITHUB_WORKFLOW.md`](docs/GIT_AND_GITHUB_WORKFLOW.md)
@@ -131,7 +136,7 @@ flowchart TD
 ```text
 magi_pact/
 ├── magi_1/                     # Standalone MAGI_1 kit (Solo / Pair / Group 3+)
-│   ├── magi.py                 # Zero-dependency cross-platform CLI (19 commands)
+│   ├── magi.py                 # Zero-dependency cross-platform CLI (21 commands)
 │   ├── tap_in.py               # 1-command interactive human onboarding
 │   ├── herder_gui.py           # Loopback HTTPS/HTTP host dashboard (127.0.0.1:8781)
 │   ├── check_magi1.py          # Automated Rule 16, collision, PII, YARA & test gate

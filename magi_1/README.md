@@ -106,10 +106,11 @@ python3 magi.py candidate demo-b workspace/demo.py --seat alice-2
      - Use the zero-overwrite **candidate lane**: `python3 magi.py candidate <chunk> <file>` (copies an existing file to `candidates/<seat>/<chunk>/` with a `BASE_SHA256.json` snapshot for safe diff & merge).
 5. **Verify before finishing:** Run `python3 check_magi1.py` (checks Rule 16 >=25% comments, zero claim collisions, zero PII/secrets, and passing tests; use `python3 check_magi1.py --skip-tests` for static-only checks before running untrusted peer tests).
 6. **Sync & release:** `python3 magi.py unclaim --all`, `python3 magi.py sync` (if using Git), and `python3 magi.py leave` when signing off.
+   - **Standard Git & GitHub Flow (Issues, Branches & PRs):** Create a seat branch with `python3 magi.py branch <chunk> --issue 42` and prepare a PR with `python3 magi.py pr-ready <chunk> --issue 42` instead of committing directly to `main` (see [Standard Git & GitHub Flow](../docs/GITHUB_FLOW.md)).
 
 ---
 
-## CLI Cheat Sheet (All 19 `magi.py` Commands + Tap-In, Herder GUI & Gate)
+## CLI Cheat Sheet (All 21 `magi.py` Commands + Tap-In, Herder GUI & Gate)
 
 | Command | Example | What It Does |
 | --- | --- | --- |
@@ -129,6 +130,8 @@ python3 magi.py candidate demo-b workspace/demo.py --seat alice-2
 | `candidate` | `python3 magi.py candidate fix-1 workspace/app.py` | Copy an existing claimed file + `BASE_SHA256.json` into `candidates/<seat>/<chunk>/`. |
 | `invite` | `python3 magi.py invite --transport git --url <repo>` | Print a copy-paste invite card for peers (`git`, `syncthing`, or `lan`). |
 | `sync` | `python3 magi.py sync` | Git pull (`--rebase --autostash`), stage only your seat/plans/candidates/claimed files, commit, and push. |
+| `branch` | `python3 magi.py branch auth --issue 42` | Create/switch to an isolated seat feature branch instead of committing directly to `main`. |
+| `pr-ready` | `python3 magi.py pr-ready auth --issue 42` | Verify your seat branch and print a ready-to-open Pull Request summary/command linked to the issue. |
 | `stop` | `python3 magi.py stop --reason "..."` | Activate emergency `comms/STOP` brake (`--clear` to resume). |
 | `block` | `python3 magi.py block <handle>` | Locally ignore a handle's messages and claims (`--unblock` to restore). |
 | `doctor` | `python3 magi.py doctor` | Check room layout health, symlinks, and claim collisions. |
@@ -152,9 +155,12 @@ magi_1/
 ├── check_magi1.py            # Automated Rule 16 + collision + PII + test gate
 ├── herder_gui.py             # Live browser dashboard & host controls (http://127.0.0.1:8781/)
 ├── docs/
-│   ├── MAGI_PACT.md          # The 5 Pillars of the MAGI Pact
-│   ├── MAGI_BIBLE.md         # Universal Magi Bible (Rule 16 & engineering standards)
-│   └── CONNECTING_PEERS.md   # How to connect peers (GitHub, Syncthing, LAN, invites)
+│   ├── MAGI_PACT.md               # The 5 Pillars of the MAGI Pact
+│   ├── MAGI_BIBLE.md              # Universal Magi Bible (Rule 16 & engineering standards)
+│   ├── CONNECTING_PEERS.md        # How to connect peers (GitHub, Syncthing, LAN, invites)
+│   └── GIT_AND_GITHUB_WORKFLOW.md # Drop-in Git branches, PRs, code review & CI guide
+├── templates/
+│   └── magi-pr-gate.yml           # Drop-in GitHub Actions PR gate template
 ├── plans/                    # Mandatory pseudocode-first chunk specs
 ├── candidates/               # Zero-overwrite close-work candidate branches
 ├── comms/seats/              # Conflict-free per-seat presence, outbox, and claims
@@ -167,6 +173,8 @@ magi_1/
 
 ## Related Documentation
 
+- [Git & GitHub Workflow Guide](docs/GIT_AND_GITHUB_WORKFLOW.md) — Drop-in branching, Pull Requests, code review, and GitHub Actions CI (`templates/magi-pr-gate.yml`) for any normal GitHub project
 - [Repository Overview](../README.md) — Top-level MAGI Pact overview and project index
 - [Architecture Guide](../docs/ARCHITECTURE.md) — Concurrency model, seat isolation, and protocol internals
+- [Standard Git & GitHub Flow](../docs/GITHUB_FLOW.md) — Issue-linked seat branches (`branch`) and Pull Request handoffs (`pr-ready`)
 - [Troubleshooting Guide](../docs/TROUBLESHOOTING.md) — Common setup, sync, TLS, and claim-recovery fixes

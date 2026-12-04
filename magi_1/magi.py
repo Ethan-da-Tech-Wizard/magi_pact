@@ -130,6 +130,12 @@ MAX_MESSAGE_CHARS: int = 2000
 # Pattern for safe, portable human handles, seat IDs, and chunk identifiers.
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 
+# Pattern for strict Git chunk slugs (no leading '-', no '..', max 64 chars).
+SAFE_GIT_CHUNK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
+
+# Pattern for safe Git base ref names (branches, tags, or commit SHAs).
+SAFE_GIT_REF_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$")
+
 # Pattern detecting Windows drive-letter prefixes (e.g. 'C:' or 'd:').
 WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
@@ -1959,6 +1965,428 @@ def cmd_sync(args: argparse.Namespace) -> int:
     return 0
 
 
+# ------------------------------------------------------------------------------
+# Native Git & GitHub Flow Helpers (Branch Isolation & PR Readiness)
+# ------------------------------------------------------------------------------
+def validate_git_chunk_slug(raw: str) -> str:
+    """Strictly validate a chunk identifier for Git branch and plan filenames.
+
+    Rejects empty strings, leading hyphens, parent-directory '..' sequences,
+    whitespace, and any character outside ``[a-zA-Z0-9._-]`` (max 64 chars).
+    Failing closed here prevents both filesystem path traversal into ``plans/``
+    and Git option injection when constructing ``magi/<seat>/<chunk>``.
+
+    Args:
+        raw: Raw chunk identifier supplied on the CLI.
+
+    Returns:
+        str: The validated chunk slug unchanged.
+
+    Raises:
+        SystemExit: If the chunk slug fails strict safety validation.
+    """
+    # Step 1: Reject empty values, leading hyphens, and '..' traversal tokens.
+    if not raw or raw.startswith("-") or ".." in raw:
+        raise SystemExit(
+            f"Security error: invalid chunk slug '{raw}'. "
+            "Use 1-64 alphanumeric, '.', '_', or '-' characters (no leading '-' or '..')."
+        )
+    # Step 2: Enforce strict anchored regex match with no whitespace or slashes.
+    if not SAFE_GIT_CHUNK_RE.match(raw):
+        raise SystemExit(
+            f"Security error: invalid chunk slug '{raw}'. "
+            "Use 1-64 alphanumeric, '.', '_', or '-' characters (no leading '-' or '..')."
+        )
+    return raw
+
+
+def validate_git_ref(raw: str, label: str = "base ref") -> str:
+    """Validate a Git ref argument to prevent flag injection or traversal.
+
+    Ensures user-supplied base refs (such as ``main`` or a release tag) cannot
+    inject CLI flags into ``git rev-parse`` or ``git checkout``.
+
+    Args:
+        raw: Raw Git ref string (e.g. branch name, tag, or commit hash).
+        label: Human-readable field label for error messages.
+
+    Returns:
+        str: Validated Git ref string.
+
+    Raises:
+        SystemExit: If the ref is malformed or unsafe.
+    """
+    # Step 1: Reject empty strings, leading hyphens, '..', whitespace, or nulls.
+    if not raw or "\x00" in raw or raw.startswith("-") or ".." in raw:
+        raise SystemExit(
+            f"Security error: invalid {label} '{raw}'. "
+            "Provide a safe Git branch, tag, or commit ref without leading '-' or '..'."
+        )
+    # Step 2: Enforce strict Git ref character allowlist.
+    if any(ch.isspace() for ch in raw) or not SAFE_GIT_REF_RE.match(raw):
+        raise SystemExit(
+            f"Security error: invalid {label} '{raw}'. "
+            "Provide a safe Git branch, tag, or commit ref."
+        )
+    return raw
+
+
+def _run_git(git_args: List[str]) -> subprocess.CompletedProcess[str]:
+    """Execute a Git subcommand safely with shell=False inside ROOT_DIR.
+
+    Always passes arguments as an explicit list with UTF-8 replacement decoding
+    so cross-platform output never crashes and shell injection is impossible.
+
+    Args:
+        git_args: List of arguments passed after the 'git' executable.
+
+    Returns:
+        subprocess.CompletedProcess[str]: Completed process with UTF-8 output.
+
+    Raises:
+        SystemExit: If the 'git' binary is not installed on PATH.
+    """
+    # Step 1: Invoke git strictly via argument list (never shell=True).
+    try:
+        return subprocess.run(
+            ["git", *git_args],
+            cwd=ROOT_DIR,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+            shell=False,
+        )
+    except FileNotFoundError as exc:
+        # Fail cleanly with installation guidance when git is unavailable.
+        raise SystemExit(
+            "Error: 'git' executable not found on PATH. Install Git first."
+        ) from exc
+
+
+def _extract_plan_summary(plan_text: str) -> Tuple[str, List[str]]:
+    """Parse the Goal summary and declared Files list from a chunk plan file.
+
+    Supports both the canonical ``cmd_plan`` 5-section Markdown layout and
+    lightweight ``Goal:`` / ``Files:`` key-value plans so ``pr-ready`` works
+    reliably across hand-edited and scaffolded plans alike.
+
+    Args:
+        plan_text: Full UTF-8 text of ``plans/<chunk>.md``.
+
+    Returns:
+        Tuple[str, List[str]]: (goal_summary, planned_files_list).
+    """
+    # Initialize accumulators for the parsed goal lines and file bullet entries.
+    goal_lines: List[str] = []
+    planned_files: List[str] = []
+    section: str = ""
+
+    # Step 1: Walk lines and capture content under Goal and Files headings.
+    for raw_line in plan_text.splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("#"):
+            # Track which Markdown section we are currently reading.
+            heading_lower = stripped.lstrip("#").strip().lower()
+            if "goal" in heading_lower:
+                section = "goal"
+            elif "files" in heading_lower:
+                section = "files"
+            else:
+                section = ""
+            continue
+
+        # Step 2: Support inline 'Goal:' or 'Files:' lines as a graceful fallback.
+        if stripped.lower().startswith("goal:") and not goal_lines:
+            inline_goal = stripped.split(":", 1)[1].strip()
+            if inline_goal:
+                goal_lines.append(inline_goal)
+            continue
+        if stripped.lower().startswith("files:") and not planned_files:
+            inline_files = stripped.split(":", 1)[1].strip()
+            for item in inline_files.split(","):
+                cleaned = item.strip().strip("`")
+                if cleaned:
+                    planned_files.append(cleaned)
+            continue
+
+        if not stripped:
+            continue
+
+        # Step 3: Accumulate section body lines safely.
+        if section == "goal":
+            goal_lines.append(stripped)
+        elif section == "files":
+            if stripped.startswith(("-", "*")):
+                entry = stripped[1:].strip().strip("`")
+                if entry:
+                    planned_files.append(entry)
+
+    # Collapse multi-line goals into one concise summary string for PR headers.
+    goal_summary = " ".join(goal_lines).strip() or "(no goal specified in plan)"
+    return goal_summary, planned_files
+
+
+def cmd_branch(args: argparse.Namespace) -> int:
+    """Create, switch to, or verify a per-seat Git branch ``magi/<seat>/<chunk>``.
+
+    Enforces Plan-Before-Branch by requiring ``plans/<chunk>.md`` to exist
+    before creating or checking out the branch. Also supports ``--check`` as a
+    read-only guard that fails closed when HEAD is on ``main`` or ``master``.
+
+    Args:
+        args: Parsed CLI arguments (chunk, seat, base, issue, check).
+
+    Returns:
+        int: Process exit code (0 on success, 1 if ``--check`` sees main/master).
+    """
+    # Step 1: Verify room layout before any read or write operation.
+    ensure_layout()
+
+    # Step 2: Handle read-only --check mode to protect main/master from direct edits.
+    if getattr(args, "check", False):
+        # Verify the workspace is inside a Git working tree before inspecting HEAD.
+        inside = _run_git(["rev-parse", "--is-inside-work-tree"])
+        if inside.returncode != 0 or inside.stdout.strip().lower() != "true":
+            raise SystemExit(
+                "Error: not inside a Git repository. Run 'git init' first."
+            )
+        # Resolve current branch name, falling back to symbolic-ref on unborn HEAD.
+        head_res = _run_git(["rev-parse", "--abbrev-ref", "HEAD"])
+        current_branch = head_res.stdout.strip() if head_res.returncode == 0 else ""
+        if not current_branch:
+            sym_res = _run_git(["symbolic-ref", "--short", "HEAD"])
+            current_branch = sym_res.stdout.strip() if sym_res.returncode == 0 else ""
+        if not current_branch:
+            raise SystemExit("Error: unable to determine current Git branch from HEAD.")
+        # Fail closed when currently sitting on protected default branches.
+        if current_branch in ("main", "master"):
+            hint_chunk = args.chunk or "<chunk>"
+            print(
+                f"BLOCKED: currently on protected branch '{current_branch}'. "
+                "Direct edits on main/master are discouraged in MAGI_1."
+            )
+            print(
+                f"Create or switch to a feature branch first: "
+                f"python3 magi.py branch {sanitize_display_text(hint_chunk)}"
+            )
+            return 1
+        safe_branch = sanitize_display_text(current_branch)
+        print(f"OK: currently on branch '{safe_branch}' (safe for isolated work).")
+        return 0
+
+    # Step 3: Enforce emergency STOP brake before mutating Git state.
+    check_stop_brake()
+
+    # Step 4: Validate chunk slug and optional GitHub issue number strictly.
+    if not args.chunk:
+        raise SystemExit(
+            "Error: <chunk> is required unless --check is specified. "
+            "Example: python3 magi.py branch auth-slice"
+        )
+    chunk_id = validate_git_chunk_slug(args.chunk)
+    if args.issue is not None and args.issue <= 0:
+        raise SystemExit("Error: --issue must be a positive integer.")
+
+    # Step 5: Enforce Plan-Before-Branch gate and verify plan symlink safety.
+    plan_path = PLANS_DIR / f"{chunk_id}.md"
+    assert_no_symlink_in_chain(plan_path, ROOT_DIR)
+    if not plan_path.exists() or not plan_path.is_file():
+        raise SystemExit(
+            f"Plan-Before-Branch Gate: plans/{chunk_id}.md does not exist.\n"
+            f"Create your plan first: python3 magi.py plan {chunk_id} --goal '...' --files ..."
+        )
+
+    # Step 6: Resolve active local seat and verify ownership token.
+    seat_id, token = resolve_local_seat(args.seat)
+    presence = verify_seat_ownership(seat_id, token)
+
+    # Step 7: Construct and validate branch name 'magi/<seat>/<chunk>'.
+    branch_name = f"magi/{seat_id}/{chunk_id}"
+    if (
+        any(ch.isspace() for ch in seat_id)
+        or ".." in seat_id
+        or any(ch.isspace() for ch in branch_name)
+        or ".." in branch_name
+        or branch_name.startswith("-")
+    ):
+        raise SystemExit(f"Security error: unsafe branch name '{branch_name}'.")
+
+    # Step 8: Verify we are inside a Git working tree before running checkout.
+    repo_check = _run_git(["rev-parse", "--is-inside-work-tree"])
+    if repo_check.returncode != 0 or repo_check.stdout.strip().lower() != "true":
+        raise SystemExit(
+            "Error: not inside a Git repository. Run 'git init' first before creating a MAGI branch."
+        )
+
+    # Step 9: Optionally validate --base ref, then create/switch with checkout -B.
+    if args.base:
+        base_ref = validate_git_ref(args.base, "base ref")
+        verify_base = _run_git(["rev-parse", "--verify", "--quiet", base_ref])
+        if verify_base.returncode != 0:
+            raise SystemExit(
+                f"Error: base Git ref '{base_ref}' does not exist in this repository."
+            )
+        checkout = _run_git(["checkout", "-B", branch_name, base_ref])
+    else:
+        checkout = _run_git(["checkout", "-B", branch_name])
+
+    if checkout.returncode != 0:
+        detail = (checkout.stderr or checkout.stdout or "").strip()
+        raise SystemExit(f"Error: failed to switch to branch '{branch_name}': {detail}")
+
+    # Step 10: Refresh seat heartbeat and print crisp confirmation with next step.
+    touch_seat_heartbeat(seat_id, presence)
+    print(f"Active branch: {branch_name}")
+    if args.issue is not None:
+        print(f"Linked Issue: #{args.issue}")
+    print(f"Next step: python3 magi.py claim --chunk {chunk_id} <files...>")
+    return 0
+
+
+def cmd_pr_ready(args: argparse.Namespace) -> int:
+    """Generate a GitHub Pull Request Markdown body and copy-paste ``gh`` command.
+
+    Reads ``plans/<chunk>.md``, gathers active claims for the seat, inspects
+    current Git branch and diff/status statistics, and prints or saves a clean
+    PR body ready for ``gh pr create``.
+
+    Args:
+        args: Parsed CLI arguments (chunk, seat, base, issue, out).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    # Step 1: Ensure layout and strictly validate chunk slug, base ref, and issue.
+    ensure_layout()
+    chunk_id = validate_git_chunk_slug(args.chunk)
+    base_ref = validate_git_ref(args.base, "base ref")
+    if args.issue is not None and args.issue <= 0:
+        raise SystemExit("Error: --issue must be a positive integer.")
+
+    # Step 2: Read plans/<chunk>.md safely (rejecting symlinks and oversized reads).
+    plan_path = PLANS_DIR / f"{chunk_id}.md"
+    assert_no_symlink_in_chain(plan_path, ROOT_DIR)
+    if not plan_path.exists() or not plan_path.is_file():
+        raise SystemExit(
+            f"Error: plans/{chunk_id}.md not found.\n"
+            f"Create your plan first: python3 magi.py plan {chunk_id} --goal '...' --files ..."
+        )
+    if plan_path.stat().st_size > MAX_JSON_BYTES:
+        raise SystemExit(f"Error: plans/{chunk_id}.md exceeds maximum readable size.")
+    plan_text = plan_path.read_text(encoding="utf-8", errors="replace")
+    plan_goal, planned_files = _extract_plan_summary(plan_text)
+
+    # Step 3: Resolve active local seat if available, otherwise fall back to 'unseated'.
+    try:
+        seat_id, _ = resolve_local_seat(args.seat)
+    except SystemExit:
+        seat_id = "unseated"
+
+    # Step 4: Collect active claims belonging to this seat.
+    all_claims = collect_active_claims()
+    seat_claims = [c for c in all_claims if c.get("seat_id") == seat_id]
+
+    # Step 5: Inspect Git branch and diff/status gracefully without requiring Git.
+    current_branch = "(not a git repository)"
+    changed_summary = "(not a git repository)"
+    try:
+        repo_check = _run_git(["rev-parse", "--is-inside-work-tree"])
+        if repo_check.returncode == 0 and repo_check.stdout.strip().lower() == "true":
+            br_proc = _run_git(["branch", "--show-current"])
+            raw_branch = br_proc.stdout.strip() if br_proc.returncode == 0 else ""
+            current_branch = raw_branch or "(detached HEAD)"
+
+            # Prefer 'git diff --stat <base>...HEAD', falling back to 'git status --short'.
+            diff_proc = _run_git(["diff", "--stat", f"{base_ref}...HEAD"])
+            if diff_proc.returncode == 0 and diff_proc.stdout.strip():
+                changed_summary = diff_proc.stdout.strip()
+            else:
+                status_proc = _run_git(["status", "--short"])
+                if status_proc.returncode == 0 and status_proc.stdout.strip():
+                    changed_summary = status_proc.stdout.strip()
+                else:
+                    changed_summary = "(no diff or working-tree changes detected)"
+    except SystemExit:
+        # Git binary unavailable; keep graceful non-git fallback labels.
+        pass
+
+    # Step 6: Assemble structured GitHub PR Markdown body with sanitized fields.
+    # Strip ANSI/control/bidi characters before embedding plan or Git text.
+    safe_goal = sanitize_display_text(plan_goal)
+    safe_seat = sanitize_display_text(seat_id)
+    safe_branch = sanitize_display_text(current_branch)
+    safe_changes = sanitize_display_text(changed_summary)
+
+    # Render the PR Summary section with chunk, seat, and branch metadata.
+    lines: List[str] = [
+        "## Summary",
+        f"- **Goal:** {safe_goal}",
+        f"- **Chunk:** `{chunk_id}`",
+        f"- **Seat:** `{safe_seat}`",
+        f"- **Branch:** `{safe_branch}`",
+    ]
+    # Append GitHub auto-close keyword when --issue N is provided.
+    if args.issue is not None:
+        lines.extend(["", f"Closes #{args.issue}"])
+
+    # Render Plan & Claims section linking plans/<chunk>.md and active leases.
+    lines.extend(
+        [
+            "",
+            "## Plan & Claims",
+            f"- **Plan:** `plans/{chunk_id}.md`",
+        ]
+    )
+    # Include declared plan files when parsed from plans/<chunk>.md.
+    if planned_files:
+        lines.append("- **Planned Files:**")
+        for planned in planned_files:
+            lines.append(f"  - `{sanitize_display_text(planned)}`")
+    # Include active non-expired claims owned by this seat.
+    if seat_claims:
+        lines.append(f"- **Active Claims (`{safe_seat}`):**")
+        for claim in seat_claims:
+            c_path = sanitize_display_text(claim.get("path", "?"))
+            c_chunk = sanitize_display_text(claim.get("chunk", "?"))
+            lines.append(f"  - `{c_path}` (chunk: `{c_chunk}`)")
+    else:
+        lines.append(f"- **Active Claims (`{safe_seat}`):** (none)")
+
+    # Render Changed Files (diff --stat or status --short) and Verification Checklist.
+    lines.extend(
+        [
+            "",
+            "## Changed Files",
+            "```text",
+            safe_changes,
+            "```",
+            "",
+            "## Verification Checklist",
+            "- [ ] `python3 check_magi1.py` passes (all gates PASS)",
+            "- [ ] Unit tests pass (`python3 -m unittest discover -s tests -v`)",
+            "- [ ] Rule 16 compliance verified (4-part header + >=25% comments/docstrings)",
+            "- [ ] Zero PII, secrets, or local user paths in diff",
+        ]
+    )
+    pr_body = "\n".join(lines) + "\n"
+
+    # Step 7: Write to --out file (with traversal/symlink checks) or print directly.
+    if args.out:
+        # Normalize and validate --out path strictly inside ROOT_DIR (no traversal/symlinks).
+        rel_out = normalize_rel_path(args.out)
+        out_path = ROOT_DIR / rel_out
+        atomic_write_text(out_path, pr_body, root=ROOT_DIR)
+        print(f"Wrote PR description to: {rel_out}")
+        print(f'gh pr create --title "[{safe_seat}] {chunk_id}" --body-file {rel_out}')
+    else:
+        # Print the full Markdown body plus copy-paste gh pr create command.
+        print(pr_body)
+        print(f'gh pr create --title "[{safe_seat}] {chunk_id}" --body-file pr_body.md')
+    return 0
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
     """Activate or clear the room-wide emergency STOP brake.
 
@@ -2264,6 +2692,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_sync.add_argument("--no-push", action="store_true", help="Commit locally without pushing")
     p_sync.add_argument("--seat", default=None, help="Seat ID")
     p_sync.set_defaults(func=cmd_sync)
+
+    p_branch = sub.add_parser("branch", help="Create, switch to, or verify Git branch magi/<seat>/<chunk> after planning.")
+    p_branch.add_argument("chunk", nargs="?", default=None, help="Chunk ID matching plans/<chunk>.md (optional with --check)")
+    p_branch.add_argument("--seat", default=None, help="Seat ID (defaults to current local seat)")
+    p_branch.add_argument("--base", default=None, help="Optional base Git ref to branch from")
+    p_branch.add_argument("--issue", type=int, default=None, help="Optional GitHub issue number to link")
+    p_branch.add_argument("--check", action="store_true", help="Verify current branch is not main/master")
+    p_branch.set_defaults(func=cmd_branch)
+
+    p_pr = sub.add_parser("pr-ready", help="Generate a GitHub PR Markdown body and gh CLI command.")
+    p_pr.add_argument("chunk", help="Chunk ID matching plans/<chunk>.md")
+    p_pr.add_argument("--seat", default=None, help="Seat ID (defaults to current local seat)")
+    p_pr.add_argument("--base", default="main", help="Base Git ref for diff stats (default: main)")
+    p_pr.add_argument("--issue", type=int, default=None, help="Optional GitHub issue number for 'Closes #<N>'")
+    p_pr.add_argument("--out", default=None, help="Optional relative file path to write the PR body")
+    p_pr.set_defaults(func=cmd_pr_ready)
 
     p_stop = sub.add_parser("stop", help="Activate or clear the room emergency STOP file.")
     p_stop.add_argument("--clear", action="store_true", help="Clear comms/STOP")

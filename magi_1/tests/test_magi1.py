@@ -25,6 +25,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -877,6 +878,164 @@ class TestMagi1Engine(unittest.TestCase):
 
         # Step 6: get_work_mode falls back safely to 'group' on invalid values.
         self.assertEqual(magi.get_work_mode({"work_mode": "invalid_mode"}), "group")
+
+    def _init_temp_git_repo(self, default_branch: str = "main") -> None:
+        """Initialize an isolated Git repository with one commit inside self.root.
+
+        Configures a synthetic non-PII author identity so commits succeed on
+        clean CI machines without global Git user settings.
+
+        Args:
+            default_branch: Initial branch name to create (default: 'main').
+        """
+        # Step 1: Initialize the temporary repository and set a local branch name.
+        init_res = subprocess.run(
+            ["git", "init", "-b", default_branch],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if init_res.returncode != 0:
+            # Fallback for older Git versions that do not support 'git init -b'.
+            subprocess.run(["git", "init"], cwd=self.root, check=True, capture_output=True)
+            subprocess.run(
+                ["git", "checkout", "-b", default_branch],
+                cwd=self.root,
+                check=True,
+                capture_output=True,
+            )
+
+        # Step 2: Set synthetic local Git identity (example.com is PII-safe).
+        subprocess.run(
+            ["git", "config", "user.name", "Magi Tester"],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "config", "user.email", "tester@example.com"],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
+
+        # Step 3: Commit a seed file so HEAD points to a real commit.
+        seed = self.root / "README.md"
+        seed.write_text("# Temp MAGI_1 Repo\n", encoding="utf-8")
+        subprocess.run(["git", "add", "README.md"], cwd=self.root, check=True, capture_output=True)
+        subprocess.run(
+            ["git", "commit", "-m", "init temp repo"],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+        )
+
+    def _current_git_branch(self) -> str:
+        """Return the active Git branch name inside self.root.
+
+        Returns:
+            str: Trimmed output of 'git rev-parse --abbrev-ref HEAD'.
+        """
+        # Query HEAD directly to verify branch transitions on disk.
+        res = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return res.stdout.strip()
+
+    def test_branch_create_and_switch_existing(self) -> None:
+        """Verify magi.py branch creates magi/<seat>/<chunk> and reuses existing branches.
+
+        Tests Plan-Before-Branch enforcement, creation from optional --base,
+        next-step CLI guidance, and clean checkout when switching branches.
+        """
+        # Step 1: Initialize a temp Git repo on 'main', seat alice-1, and create plans.
+        self._init_temp_git_repo("main")
+        self.assertEqual(self._run_cli(["sit", "--user", "alice", "--cli", "claude"])[0], 0)
+        self.assertEqual(
+            self._run_cli(["plan", "auth-slice", "--seat", "alice-1", "--goal", "Auth slice", "--files", "workspace/auth.py"])[0],
+            0,
+        )
+        self.assertEqual(
+            self._run_cli(["plan", "second-slice", "--seat", "alice-1", "--goal", "Second slice", "--files", "workspace/two.py"])[0],
+            0,
+        )
+
+        # Step 2: Create a standardized feature branch with valid chunk slug.
+        rc_create, out_create = self._run_cli(["branch", "auth-slice", "--seat", "alice-1"])
+        self.assertEqual(rc_create, 0)
+        self.assertEqual(self._current_git_branch(), "magi/alice-1/auth-slice")
+        self.assertIn("Active branch: magi/alice-1/auth-slice", out_create)
+        self.assertIn("magi.py claim", out_create)
+
+        # Step 3: Create a second branch explicitly from --base main.
+        rc_base, _ = self._run_cli(["branch", "second-slice", "--base", "main", "--seat", "alice-1"])
+        self.assertEqual(rc_base, 0)
+        self.assertEqual(self._current_git_branch(), "magi/alice-1/second-slice")
+
+        # Step 4: Re-running branch for auth-slice switches cleanly back to auth-slice.
+        rc_switch, out_switch = self._run_cli(["branch", "auth-slice", "--seat", "alice-1"])
+        self.assertEqual(rc_switch, 0)
+        self.assertEqual(self._current_git_branch(), "magi/alice-1/auth-slice")
+        self.assertIn("Active branch: magi/alice-1/auth-slice", out_switch)
+
+    def test_branch_check_fails_on_main_and_passes_on_feature_branch(self) -> None:
+        """Verify branch --check fails closed on main and passes on a feature branch.
+
+        Protects normal repositories from accidental direct edits on main/master
+        while allowing isolated magi/<seat>/<chunk> branches to proceed.
+        """
+        # Step 1: Initialize a temp Git repo on 'main', seat alice-1, and create plan.
+        self._init_temp_git_repo("main")
+        self.assertEqual(self._run_cli(["sit", "--user", "alice", "--cli", "claude"])[0], 0)
+        self.assertEqual(
+            self._run_cli(["plan", "guard-slice", "--seat", "alice-1", "--goal", "Guard slice", "--files", "workspace/guard.py"])[0],
+            0,
+        )
+
+        # Step 2: Confirm --check exits non-zero (1) with guidance while on main.
+        rc_main, out_main = self._run_cli(["branch", "--check"])
+        self.assertEqual(rc_main, 1)
+        self.assertIn("BLOCKED", out_main)
+        self.assertIn("main", out_main)
+
+        # Step 3: Switch to a standardized feature branch and verify --check passes.
+        self.assertEqual(self._run_cli(["branch", "guard-slice", "--seat", "alice-1"])[0], 0)
+        rc_feat, out_feat = self._run_cli(["branch", "--check"])
+        self.assertEqual(rc_feat, 0)
+        self.assertIn("OK:", out_feat)
+        self.assertIn("magi/alice-1/guard-slice", out_feat)
+
+    def test_branch_blocked_by_emergency_stop(self) -> None:
+        """Verify comms/STOP blocks magi.py branch creation until cleared.
+
+        Confirms fail-closed enforcement during emergency STOP and verifies
+        normal branch creation resumes after stop --clear.
+        """
+        # Step 1: Initialize a temp Git repo on 'main', seat alice-1, plan, and trigger STOP.
+        self._init_temp_git_repo("main")
+        self.assertEqual(self._run_cli(["sit", "--user", "alice", "--cli", "claude"])[0], 0)
+        self.assertEqual(
+            self._run_cli(["plan", "frozen-slice", "--seat", "alice-1", "--goal", "Frozen slice", "--files", "workspace/frozen.py"])[0],
+            0,
+        )
+        self.assertEqual(self._run_cli(["stop", "--reason", "Branch freeze"])[0], 0)
+
+        # Step 2: Assert branch creation fails closed while comms/STOP is active.
+        with self.assertRaises(SystemExit) as ctx:
+            self._run_cli(["branch", "frozen-slice", "--seat", "alice-1"])
+        self.assertIn("STOP ACTIVE", str(ctx.exception))
+        self.assertEqual(self._current_git_branch(), "main")
+
+        # Step 3: Clear STOP and verify branch creation now succeeds normally.
+        self.assertEqual(self._run_cli(["stop", "--clear"])[0], 0)
+        rc_after, _ = self._run_cli(["branch", "frozen-slice", "--seat", "alice-1"])
+        self.assertEqual(rc_after, 0)
+        self.assertEqual(self._current_git_branch(), "magi/alice-1/frozen-slice")
 
     def test_rule16_compliance_of_magi1_sources(self) -> None:
         """Verify magi.py and check_magi1.py themselves pass Rule 16 (>=25% comments).
