@@ -34,7 +34,23 @@ python3 herder_gui.py   # Live Invite & Access Manager GUI at http://127.0.0.1:8
 ```
 
 > [!TIP]
-> **Live Herder GUI & Access Manager:** Run `python3 herder_gui.py` inside your `magi_1` room and open **`http://127.0.0.1:8781/`** to generate & copy invite cards (with auto-approve), toggle Open vs. Invite-Only (`comms/ALLOWLIST.txt`), 1-click Kick/Block/Unblock seats, monitor Plans & Candidates with live SHA-256 drift badges, run the 1-click Safety Gate, reap idle seats, or trigger Emergency STOP — all locally with zero dependencies.
+> **Live Herder GUI & Access Manager:** Run `python3 herder_gui.py` inside your `magi_1` room and open **`http://127.0.0.1:8781/`** to switch Work Modes (`Solo` / `Pair` / `Group 3+`), generate & copy invite cards (with auto-approve), toggle Open vs. Invite-Only (`comms/ALLOWLIST.txt`), 1-click Kick/Block/Unblock seats, monitor Plans & Candidates with live SHA-256 drift badges, run the 1-click Safety Gate, reap idle seats, or trigger Emergency STOP — all locally with zero dependencies.
+
+### 3 Work Modes (`Solo` · `Pair` · `Group 3+`)
+
+| Mode | Value | Humans | AI Seats | Best For |
+| --- | --- | --- | --- | --- |
+| **Solo** | `solo` | **1 human** | 1 or more AI seats (`alice-1`, `alice-2`, ...) with zero file overwrites | Running multiple AI agents solo without collisions |
+| **Pair** | `pair` | **2 humans** | Unlimited `<handle>-<N>` seats per person | 2 humans + their AIs collaborating 1-on-1 |
+| **Group 3+** | `group` | **3+ humans** | Unlimited `<handle>-<N>` seats | Clubs, hackathons, and open-source teams |
+
+Switch modes in 1 command:
+
+```bash
+python3 magi.py mode solo|pair|group
+```
+
+Also available as a **1-click switcher** in the Herder GUI (`http://127.0.0.1:8781/`).
 
 - **Contributing with your own AI:** See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **Connecting peers (GitHub, Syncthing, or LAN):** See [`magi_1/docs/CONNECTING_PEERS.md`](magi_1/docs/CONNECTING_PEERS.md).

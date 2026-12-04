@@ -27,6 +27,9 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import shutil
+import ssl
 import sys
 import tempfile
 import threading
@@ -526,15 +529,16 @@ class TestHerderGui(unittest.TestCase):
         )
         self.assertEqual(bad_status, 400)
 
-    def test_post_check_runs_all_four_safety_gates_clean(self) -> None:
-        """Verify POST /api/check returns ok=True and all 4 clean gates on a valid room.
+    def test_post_check_runs_all_five_safety_gates_clean_and_catches_threats(self) -> None:
+        """Verify POST /api/check returns ok=True across all 5 gates and catches threats.
 
         Confirms structured JSON output containing rule16, claims, handoff,
-        and pii buckets with zero findings on a clean isolated room.
+        pii, and threats buckets with zero findings on a clean isolated room,
+        and verifies a planted double-extension file flips ok=False.
         """
         # Step 1: Invoke POST /api/check against the clean isolated temp room.
         status, data = self._request("POST", "/api/check", payload={})
-        # Step 2: Confirm overall ok=True and all four gate arrays are empty.
+        # Step 2: Confirm overall ok=True and all five gate arrays are empty.
         self.assertEqual(status, 200)
         self.assertTrue(data["ok"])
         gates = data["gates"]
@@ -542,6 +546,15 @@ class TestHerderGui(unittest.TestCase):
         self.assertEqual(gates["claims"], [])
         self.assertEqual(gates["handoff"], [])
         self.assertEqual(gates["pii"], [])
+        self.assertEqual(gates["threats"], [])
+
+        # Step 3: Plant a disguised double-extension file in workspace/ and re-check.
+        lure_file = magi.WORKSPACE_DIR / "notes.pdf.exe"
+        magi.atomic_write_text(lure_file, "harmless test bytes\n", root=magi.ROOT_DIR)
+        status2, data2 = self._request("POST", "/api/check", payload={})
+        self.assertEqual(status2, 200)
+        self.assertFalse(data2["ok"])
+        self.assertTrue(len(data2["gates"]["threats"]) >= 1)
 
     def test_state_includes_plans_and_candidate_drift_detection(self) -> None:
         """Verify /api/state lists plans (excluding template) and detects candidate drift.
@@ -647,6 +660,98 @@ class TestHerderGui(unittest.TestCase):
             "POST", "/api/work_mode", payload={"work_mode": "invalid"}
         )
         self.assertEqual(bad_status, 400)
+
+    def test_security_headers_on_html_and_json_responses(self) -> None:
+        """Verify strict security headers are present on GET / and GET /api/state.
+
+        Confirms nosniff, DENY framing, no-referrer, Permissions-Policy, and
+        content-type-appropriate Content-Security-Policy on both HTML and JSON.
+        """
+        # Step 1: Inspect HTTP headers returned by GET / (HTML dashboard).
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn.request("GET", "/")
+            resp_html = conn.getresponse()
+            _ = resp_html.read()
+            self.assertEqual(resp_html.status, 200)
+            html_headers = {k.lower(): v for k, v in resp_html.getheaders()}
+        finally:
+            conn.close()
+
+        # Verify universal hardening headers and HTML-specific CSP directives.
+        self.assertEqual(html_headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(html_headers.get("x-frame-options"), "DENY")
+        self.assertEqual(html_headers.get("referrer-policy"), "no-referrer")
+        self.assertEqual(
+            html_headers.get("permissions-policy"),
+            "camera=(), microphone=(), geolocation=()",
+        )
+        self.assertIn("default-src 'self'", html_headers.get("content-security-policy", ""))
+        self.assertIn("frame-ancestors 'none'", html_headers.get("content-security-policy", ""))
+        self.assertIn("object-src 'none'", html_headers.get("content-security-policy", ""))
+
+        # Step 2: Inspect HTTP headers returned by GET /api/state (JSON API).
+        conn_api = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            conn_api.request("GET", "/api/state")
+            resp_json = conn_api.getresponse()
+            _ = resp_json.read()
+            self.assertEqual(resp_json.status, 200)
+            json_headers = {k.lower(): v for k, v in resp_json.getheaders()}
+        finally:
+            conn_api.close()
+
+        # Verify universal hardening headers and strict default-src 'none' JSON CSP.
+        self.assertEqual(json_headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(json_headers.get("x-frame-options"), "DENY")
+        self.assertEqual(json_headers.get("referrer-policy"), "no-referrer")
+        self.assertEqual(
+            json_headers.get("content-security-policy"),
+            "default-src 'none'; frame-ancestors 'none'",
+        )
+
+    def test_loopback_origin_accepts_https_loopback_and_rejects_foreign(self) -> None:
+        """Verify is_valid_loopback_origin accepts http/https loopback and rejects foreign.
+
+        Confirms https://127.0.0.1:8781 and https://localhost:8781 pass while
+        https://evil.example and http://127.0.0.1.evil.example are rejected.
+        """
+        # Step 1: Confirm HTTP and HTTPS loopback origins are accepted.
+        self.assertTrue(herder_gui.is_valid_loopback_origin("https://127.0.0.1:8781"))
+        self.assertTrue(herder_gui.is_valid_loopback_origin("http://127.0.0.1:8781"))
+        self.assertTrue(herder_gui.is_valid_loopback_origin("https://localhost:8781"))
+        self.assertTrue(herder_gui.is_valid_loopback_origin("http://localhost:8781"))
+
+        # Step 2: Confirm foreign or spoofed origins are strictly rejected.
+        self.assertFalse(herder_gui.is_valid_loopback_origin("https://evil.example"))
+        self.assertFalse(herder_gui.is_valid_loopback_origin("http://evil.example:8781"))
+        self.assertFalse(
+            herder_gui.is_valid_loopback_origin("https://127.0.0.1.evil.example")
+        )
+
+    def test_ensure_local_tls_cert_and_build_tls_context(self) -> None:
+        """Verify ensure_local_tls_cert generates PEM files and build_tls_context enforces TLS 1.2+.
+
+        Skips gracefully only when openssl is not installed on the host machine.
+        """
+        # Skip gracefully if openssl is unavailable on this test host.
+        if shutil.which("openssl") is None:
+            self.skipTest("openssl is not installed on this host")
+
+        # Step 1: Generate loopback cert/key inside the isolated .magi_local dir.
+        cert_path, key_path = herder_gui.ensure_local_tls_cert(magi.LOCAL_DIR)
+        self.assertEqual(cert_path, magi.LOCAL_DIR / "herder_cert.pem")
+        self.assertEqual(key_path, magi.LOCAL_DIR / "herder_key.pem")
+        self.assertTrue(cert_path.exists())
+        self.assertTrue(key_path.exists())
+        if os.name == "posix":
+            # Confirm private key is locked to owner read/write (0o600).
+            self.assertEqual(key_path.stat().st_mode & 0o777, 0o600)
+
+        # Step 2: Build the TLS server context and verify TLSv1.2 minimum floor.
+        ctx = herder_gui.build_tls_context(cert_path, key_path)
+        self.assertIsInstance(ctx, ssl.SSLContext)
+        self.assertEqual(ctx.minimum_version, ssl.TLSVersion.TLSv1_2)
 
 
 if __name__ == "__main__":

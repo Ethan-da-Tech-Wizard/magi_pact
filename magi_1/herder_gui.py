@@ -34,6 +34,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import ssl
 import subprocess
 import sys
@@ -541,7 +542,7 @@ def kick_seat(
 
 
 def run_safety_gate() -> Dict[str, Any]:
-    """Execute the 4 static/protocol MAGI_1 safety gates in-process (--skip-tests).
+    """Execute the 5 static/protocol MAGI_1 safety gates in-process (--skip-tests).
 
     Aligns check_magi1.ROOT_DIR with magi.ROOT_DIR for the duration of the
     audit so isolated rooms and unit tests evaluate the active room root.
@@ -552,8 +553,9 @@ def run_safety_gate() -> Dict[str, Any]:
     # Step 1: Capture original check_magi1 root so we always restore it cleanly.
     orig_root = check_magi1.ROOT_DIR
     try:
-        # Step 2: Point check_magi1 at the active room root and run all 4 gates.
+        # Step 2: Point check_magi1 at the active room root and run all 5 gates.
         check_magi1.ROOT_DIR = magi.ROOT_DIR
+        threats_findings = check_magi1.check_threats_and_yara()
         gates: Dict[str, List[str]] = {
             # Audit Rule 16 comment density and 4-line headers.
             "rule16": check_magi1.check_rule16_all(),
@@ -563,11 +565,13 @@ def run_safety_gate() -> Dict[str, Any]:
             "handoff": check_magi1.check_handoff_budget(),
             # Audit repository files for PII and secret leakage.
             "pii": check_magi1.check_pii_and_secrets(),
+            # Audit room content directories for binaries, droppers, and YARA hits.
+            "threats": threats_findings,
         }
     finally:
         # Step 3: Always restore check_magi1.ROOT_DIR even if a gate raises.
         check_magi1.ROOT_DIR = orig_root
-    # Compute overall pass status across all four static/protocol gates.
+    # Compute overall pass status across all five static/protocol gates.
     ok = all(len(issues) == 0 for issues in gates.values())
     return {"ok": ok, "gates": gates}
 
@@ -919,23 +923,24 @@ def is_valid_loopback_host(host_header: Optional[str]) -> bool:
 
 
 def is_valid_loopback_origin(origin_header: Optional[str]) -> bool:
-    """Verify that an Origin header (when present) is strictly http loopback.
+    """Verify that an Origin header (when present) is strictly http/https loopback.
 
     Args:
         origin_header: Value of the incoming Origin header, or None if absent.
 
     Returns:
-        bool: True if absent, or if scheme is http and hostname is loopback.
+        bool: True if absent, or if scheme is http/https and hostname is loopback.
     """
     if not origin_header:
         return True
     cleaned = origin_header.strip()
     if not cleaned:
         return True
+    # Parse the Origin URL and require strictly http/https on 127.0.0.1 or localhost.
     parsed = urlsplit(cleaned)
     return (
-        parsed.scheme in ("http", "https")
-        and parsed.hostname in ALLOWED_LOOPBACK_HOSTS
+        parsed.scheme.lower() in ("http", "https")
+        and (parsed.hostname or "").lower() in ALLOWED_LOOPBACK_HOSTS
         and parsed.username is None
         and parsed.password is None
         and parsed.path in ("", "/")
@@ -954,26 +959,47 @@ class HerderHandler(BaseHTTPRequestHandler):
         """Suppress noisy per-poll HTTP request logs in the terminal."""
         return
 
-    def _send_security_headers(self) -> None:
+    def _send_security_headers(self, is_html: bool = False) -> None:
         """Emit defense-in-depth HTTP security headers on every response.
 
-        Enforces strict CSP, anti-clickjacking, nosniff, zero referrer leakage,
-        cross-origin isolation, and HSTS when serving over TLS/HTTPS.
+        Applies a tailored Content-Security-Policy for HTML dashboard pages vs.
+        strict default-src 'none' for JSON API payloads, alongside nosniff,
+        clickjacking protection, zero referrer leakage, and optional HSTS.
+
+        Args:
+            is_html: True when serving the HTML dashboard, False for JSON APIs.
         """
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'none'; script-src 'self' 'unsafe-inline'; "
-            "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        )
+        # Step 1: Send universal hardening headers on every HTTP response.
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), usb=()")
+        self.send_header(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
+        )
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+
+        # Step 2: Emit content-type-appropriate Content-Security-Policy header.
+        if is_html:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "script-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; frame-ancestors 'none'; "
+                "base-uri 'none'; object-src 'none'",
+            )
+        else:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; frame-ancestors 'none'",
+            )
+
+        # Step 3: Advertise HSTS when serving over local TLS/HTTPS.
         if getattr(self.server, "is_https", False):
-            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+            self.send_header(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
 
     def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
         """Write a JSON response with no-store cache and security headers.
@@ -984,7 +1010,7 @@ class HerderHandler(BaseHTTPRequestHandler):
         """
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
-        self._send_security_headers()
+        self._send_security_headers(is_html=False)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
@@ -1068,7 +1094,7 @@ class HerderHandler(BaseHTTPRequestHandler):
             raw_html = raw_html.replace("__HERDER_CSRF_TOKEN__", session_token)
             body = raw_html.encode("utf-8")
             self.send_response(HTTPStatus.OK)
-            self._send_security_headers()
+            self._send_security_headers(is_html=True)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
@@ -1218,37 +1244,44 @@ class HerderHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
 
 
-def ensure_local_tls_cert(tls_dir: Optional[Path] = None) -> Tuple[Path, Path]:
-    """Ensure a local loopback ECDSA P-256 TLS certificate exists in .magi_local/tls/.
+def ensure_local_tls_cert(local_dir: Optional[Path] = None) -> Tuple[Path, Path]:
+    """Ensure a local loopback TLS certificate exists in .magi_local/.
 
-    Generates a self-signed certificate restricted to IP:127.0.0.1 and DNS:localhost
-    with strict 0600 key permissions so local HTTPS works with zero cloud dependencies.
+    Stores herder_cert.pem and herder_key.pem (mode 0600 on POSIX) inside
+    local_dir, generating a self-signed RSA-2048 certificate restricted to
+    IP:127.0.0.1 and DNS:localhost via openssl when missing.
 
     Args:
-        tls_dir: Optional directory for cert/key storage; defaults to .magi_local/tls.
+        local_dir: Optional private directory for cert/key storage; defaults
+            to magi.LOCAL_DIR (.magi_local).
 
     Returns:
         Tuple[Path, Path]: (cert_path, key_path) pair.
 
     Raises:
-        RuntimeError: Fail-closed if openssl is missing or cert generation fails.
+        RuntimeError: Fail-closed if openssl is unavailable or generation fails.
     """
-    target_dir = tls_dir or (magi.LOCAL_DIR / "tls")
+    target_dir = local_dir if local_dir is not None else magi.LOCAL_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
-    cert_path = target_dir / "herder.crt"
-    key_path = target_dir / "herder.key"
+    cert_path = target_dir / "herder_cert.pem"
+    key_path = target_dir / "herder_key.pem"
     if cert_path.exists() and key_path.exists():
         return cert_path, key_path
 
-    # Step 1: Generate an ECDSA P-256 loopback-only self-signed certificate via openssl.
+    # Step 1: Verify openssl is installed before invoking cert generation.
+    openssl_bin = shutil.which("openssl")
+    if not openssl_bin:
+        raise RuntimeError(
+            "openssl is unavailable on PATH; install openssl or supply --cert and --key."
+        )
+
+    # Step 2: Generate a self-signed RSA-2048 loopback-only cert via openssl.
     cmd = [
-        "openssl",
+        openssl_bin,
         "req",
         "-x509",
         "-newkey",
-        "ec",
-        "-pkeyopt",
-        "ec_paramgen_curve:prime256v1",
+        "rsa:2048",
         "-nodes",
         "-days",
         "365",
@@ -1267,10 +1300,27 @@ def ensure_local_tls_cert(tls_dir: Optional[Path] = None) -> Tuple[Path, Path]:
             "Failed to generate local TLS certificate via openssl. "
             "Install openssl or provide --cert and --key."
         )
-    # Step 2: Lock private key permissions to owner read/write only on POSIX.
+    # Step 3: Lock private key permissions to owner read/write only on POSIX.
     if os.name == "posix":
         os.chmod(key_path, 0o600)
     return cert_path, key_path
+
+
+def build_tls_context(cert_path: Path, key_path: Path) -> ssl.SSLContext:
+    """Build a hardened TLS 1.2+ server SSLContext from a local cert/key pair.
+
+    Args:
+        cert_path: Path to PEM-encoded TLS certificate.
+        key_path: Path to PEM-encoded TLS private key.
+
+    Returns:
+        ssl.SSLContext: Server TLS context enforcing TLSv1.2 or higher.
+    """
+    # Configure TLS server context with TLS 1.2 minimum protocol floor.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    return ctx
 
 
 def create_herder_server(
@@ -1280,11 +1330,11 @@ def create_herder_server(
     key_path: Optional[Path] = None,
     require_token: bool = True,
 ) -> ThreadingHTTPServer:
-    """Create a hardened loopback ThreadingHTTPServer with TLS 1.2+ and CSRF token.
+    """Create a hardened loopback ThreadingHTTPServer with optional TLS 1.2+.
 
     Args:
         port: Loopback TCP port (0 for ephemeral test port).
-        use_https: Enable TLS 1.2+ HTTPS (recommended default: True).
+        use_https: Enable TLS 1.2+ HTTPS (default: True).
         cert_path: Optional custom PEM certificate path.
         key_path: Optional custom PEM private key path.
         require_token: Enable per-session 256-bit X-Herder-Token on POST.
@@ -1299,33 +1349,39 @@ def create_herder_server(
 
     if use_https:
         # Resolve or generate loopback TLS certificate and wrap socket in TLS 1.2+.
-        c_path, k_path = (
-            (cert_path, key_path)
-            if (cert_path and key_path)
-            else ensure_local_tls_cert()
-        )
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        ctx.load_cert_chain(certfile=str(c_path), keyfile=str(k_path))
+        if cert_path and key_path:
+            c_path, k_path = cert_path, key_path
+        else:
+            c_path, k_path = ensure_local_tls_cert(magi.LOCAL_DIR)
+            # Mirror public cert to .magi_local/tls/herder.crt for legacy callers.
+            legacy_tls_dir = magi.LOCAL_DIR / "tls"
+            legacy_tls_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(c_path, legacy_tls_dir / "herder.crt")
+        ctx = build_tls_context(c_path, k_path)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         setattr(server, "is_https", True)
     return server
 
 
 def main() -> int:
-    """Start the hardened loopback-only MAGI_1 Herder GUI server (HTTPS default).
+    """Start the hardened loopback-only MAGI_1 Herder GUI server.
 
     Returns:
         int: Process exit code.
     """
     parser = argparse.ArgumentParser(
-        description="MAGI_1 Live Herder GUI (127.0.0.1, HTTPS/TLS 1.2+ by default)."
+        description="MAGI_1 Live Herder GUI (127.0.0.1, optional --https TLS 1.2+)."
     )
     parser.add_argument("--port", type=int, default=8781, help="Loopback port (default: 8781)")
     parser.add_argument(
+        "--https",
+        action="store_true",
+        help="Serve over local HTTPS (TLS 1.2+) using a self-signed loopback cert",
+    )
+    parser.add_argument(
         "--no-https",
         action="store_true",
-        help="Explicitly disable local HTTPS (not recommended)",
+        help="Explicitly serve over plain HTTP on 127.0.0.1",
     )
     parser.add_argument("--cert", default="", help="Optional custom TLS certificate PEM path")
     parser.add_argument("--key", default="", help="Optional custom TLS private key PEM path")
@@ -1336,10 +1392,11 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    use_https = not args.no_https
+    # Enable TLS 1.2+ when --https (or custom --cert/--key) is requested.
+    use_https = bool(args.https or (args.cert and args.key)) and not args.no_https
     c_path = Path(args.cert) if args.cert else None
     k_path = Path(args.key) if args.key else None
-    # Bind strictly to 127.0.0.1 with TLS 1.2+ and per-session CSRF token.
+    # Bind strictly to 127.0.0.1 with optional TLS 1.2+ and per-session CSRF token.
     server = create_herder_server(
         port=args.port,
         use_https=use_https,

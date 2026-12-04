@@ -27,6 +27,7 @@ import hmac
 import json
 import os
 import secrets
+import shutil
 import ssl
 import subprocess
 import sys
@@ -186,22 +187,47 @@ class HerderHandler(BaseHTTPRequestHandler):
         """Suppress noisy per-poll HTTP access logs."""
         return
 
-    def _send_security_headers(self) -> None:
-        """Emit strict defense-in-depth HTTP security headers on every response."""
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'none'; script-src 'self' 'unsafe-inline'; "
-            "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-        )
+    def _send_security_headers(self, is_html: bool = False) -> None:
+        """Emit strict defense-in-depth HTTP security headers on every response.
+
+        Applies a tailored Content-Security-Policy for HTML dashboard pages vs.
+        strict default-src 'none' for JSON API payloads, alongside nosniff,
+        clickjacking protection, zero referrer leakage, and optional HSTS.
+
+        Args:
+            is_html: True when serving the HTML dashboard, False for JSON APIs.
+        """
+        # Step 1: Send universal browser hardening headers on every response.
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), usb=()")
+        self.send_header(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=()",
+        )
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+
+        # Step 2: Emit content-type-appropriate Content-Security-Policy header.
+        if is_html:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; style-src 'self' 'unsafe-inline'; "
+                "script-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "connect-src 'self'; frame-ancestors 'none'; "
+                "base-uri 'none'; object-src 'none'",
+            )
+        else:
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'none'; frame-ancestors 'none'",
+            )
+
+        # Step 3: Advertise HSTS when serving over local TLS/HTTPS.
         if getattr(self.server, "is_https", False):
-            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+            self.send_header(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
 
     def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
         """Write a JSON response with no-store cache and security headers.
@@ -212,7 +238,7 @@ class HerderHandler(BaseHTTPRequestHandler):
         """
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
-        self._send_security_headers()
+        self._send_security_headers(is_html=False)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
@@ -278,7 +304,7 @@ class HerderHandler(BaseHTTPRequestHandler):
             raw_html = raw_html.replace("__HERDER_CSRF_TOKEN__", getattr(self.server, "csrf_token", ""))
             body = raw_html.encode("utf-8")
             self.send_response(HTTPStatus.OK)
-            self._send_security_headers()
+            self._send_security_headers(is_html=True)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
@@ -338,32 +364,38 @@ class HerderHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
 
 
-def ensure_local_tls_cert(tls_dir: Optional[Path] = None) -> Tuple[Path, Path]:
-    """Generate or reuse a local loopback ECDSA P-256 TLS cert in .magi_local/tls/.
+def ensure_local_tls_cert(local_dir: Optional[Path] = None) -> Tuple[Path, Path]:
+    """Generate or reuse a local loopback RSA-2048 TLS cert in .magi_local/.
 
-    Restricts the certificate SAN strictly to IP:127.0.0.1 and DNS:localhost,
-    and sets 0600 permissions on the private key on POSIX systems.
+    Stores herder_cert.pem and herder_key.pem (mode 0600 on POSIX) inside
+    local_dir, generating a self-signed certificate restricted to IP:127.0.0.1
+    and DNS:localhost via openssl when missing.
 
     Args:
-        tls_dir: Optional cert storage directory.
+        local_dir: Optional cert storage directory; defaults to magi.LOCAL_DIR.
 
     Returns:
         Tuple[Path, Path]: (cert_path, key_path) pair.
 
     Raises:
-        RuntimeError: Fail-closed if openssl is unavailable or fails.
+        RuntimeError: Fail-closed if openssl is unavailable or generation fails.
     """
-    # Step 1: Ensure the private local TLS directory exists (gitignored/stignored).
-    target_dir = tls_dir or (magi.LOCAL_DIR / "tls")
+    # Step 1: Ensure the private local directory exists (gitignored/stignored).
+    target_dir = local_dir if local_dir is not None else magi.LOCAL_DIR
     target_dir.mkdir(parents=True, exist_ok=True)
-    cert_path = target_dir / "herder.crt"
-    key_path = target_dir / "herder.key"
+    cert_path = target_dir / "herder_cert.pem"
+    key_path = target_dir / "herder_key.pem"
     if cert_path.exists() and key_path.exists():
         return cert_path, key_path
-    # Step 2: Generate a self-signed ECDSA P-256 loopback certificate via openssl.
+    # Step 2: Verify openssl is installed before attempting cert generation.
+    openssl_bin = shutil.which("openssl")
+    if not openssl_bin:
+        raise RuntimeError(
+            "openssl is unavailable on PATH; install openssl or supply --cert and --key."
+        )
+    # Step 3: Generate a self-signed RSA-2048 loopback certificate via openssl.
     cmd = [
-        "openssl", "req", "-x509", "-newkey", "ec",
-        "-pkeyopt", "ec_paramgen_curve:prime256v1",
+        openssl_bin, "req", "-x509", "-newkey", "rsa:2048",
         "-nodes", "-days", "365", "-subj", "/CN=127.0.0.1",
         "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
         "-keyout", str(key_path), "-out", str(cert_path),
@@ -371,10 +403,27 @@ def ensure_local_tls_cert(tls_dir: Optional[Path] = None) -> Tuple[Path, Path]:
     proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if proc.returncode != 0 or not cert_path.exists() or not key_path.exists():
         raise RuntimeError("Failed to generate local TLS certificate via openssl.")
-    # Step 3: Lock private key file permissions to owner read/write only (0600).
+    # Step 4: Lock private key file permissions to owner read/write only (0600).
     if os.name == "posix":
         os.chmod(key_path, 0o600)
     return cert_path, key_path
+
+
+def build_tls_context(cert_path: Path, key_path: Path) -> ssl.SSLContext:
+    """Build a hardened TLS 1.2+ server SSLContext from a local cert/key pair.
+
+    Args:
+        cert_path: Path to PEM-encoded TLS certificate.
+        key_path: Path to PEM-encoded TLS private key.
+
+    Returns:
+        ssl.SSLContext: Server TLS context enforcing TLSv1.2 or higher.
+    """
+    # Configure TLS server context with TLS 1.2 minimum protocol floor.
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+    return ctx
 
 
 def create_herder_server(
@@ -384,11 +433,11 @@ def create_herder_server(
     key_path: Optional[Path] = None,
     require_token: bool = True,
 ) -> ThreadingHTTPServer:
-    """Create a hardened loopback MAGI_0 Herder server with TLS 1.2+ and CSRF token.
+    """Create a hardened loopback MAGI_0 Herder server with optional TLS 1.2+.
 
     Args:
         port: Loopback TCP port (0 for ephemeral test port).
-        use_https: Wrap socket in TLS 1.2+ HTTPS (recommended default: True).
+        use_https: Wrap socket in TLS 1.2+ HTTPS (default: True).
         cert_path: Optional custom PEM certificate path.
         key_path: Optional custom PEM private key path.
         require_token: Require per-session 256-bit X-Herder-Token on POST.
@@ -403,31 +452,43 @@ def create_herder_server(
     if use_https:
         # Step 2: Load or generate loopback TLS cert and enforce TLS 1.2+ minimum.
         c_path, k_path = (
-            (cert_path, key_path) if (cert_path and key_path) else ensure_local_tls_cert()
+            (cert_path, key_path)
+            if (cert_path and key_path)
+            else ensure_local_tls_cert(magi.LOCAL_DIR)
         )
-        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        ctx.load_cert_chain(certfile=str(c_path), keyfile=str(k_path))
+        ctx = build_tls_context(c_path, k_path)
         server.socket = ctx.wrap_socket(server.socket, server_side=True)
         setattr(server, "is_https", True)
     return server
 
 
 def main() -> int:
-    """Start the hardened loopback-only MAGI_0 Herder GUI server (HTTPS default).
+    """Start the hardened loopback-only MAGI_0 Herder GUI server.
 
     Returns:
         int: Process exit code.
     """
-    parser = argparse.ArgumentParser(description="MAGI_0 Live Herder GUI (127.0.0.1, HTTPS default).")
+    parser = argparse.ArgumentParser(
+        description="MAGI_0 Live Herder GUI (127.0.0.1, optional --https TLS 1.2+)."
+    )
     parser.add_argument("--port", type=int, default=8780, help="Loopback port (default: 8780)")
-    parser.add_argument("--no-https", action="store_true", help="Disable local HTTPS (not recommended)")
+    parser.add_argument(
+        "--https",
+        action="store_true",
+        help="Serve over local HTTPS (TLS 1.2+) using a self-signed loopback cert",
+    )
+    parser.add_argument(
+        "--no-https",
+        action="store_true",
+        help="Explicitly serve over plain HTTP on 127.0.0.1",
+    )
     parser.add_argument("--cert", default="", help="Optional custom TLS cert PEM path")
     parser.add_argument("--key", default="", help="Optional custom TLS key PEM path")
     parser.add_argument("--open", action="store_true", help="Open browser after binding")
     args = parser.parse_args()
 
-    use_https = not args.no_https
+    # Enable TLS 1.2+ when --https (or custom --cert/--key) is requested.
+    use_https = bool(args.https or (args.cert and args.key)) and not args.no_https
     server = create_herder_server(
         port=args.port,
         use_https=use_https,
