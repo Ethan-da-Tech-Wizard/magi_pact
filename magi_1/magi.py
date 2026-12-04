@@ -51,6 +51,7 @@ WORKSPACE_DIR: Path = ROOT_DIR / "workspace"
 LOCAL_DIR: Path = ROOT_DIR / ".magi_local"
 STOP_FILE: Path = COMMS_DIR / "STOP"
 BLOCKED_FILE: Path = COMMS_DIR / "BLOCKED.txt"
+ALLOWLIST_FILE: Path = COMMS_DIR / "ALLOWLIST.txt"
 CONFIG_FILE: Path = ROOT_DIR / "magi_config.json"
 
 # Default inactivity timeout in minutes (2 hours = 120 minutes) before force-leave.
@@ -512,6 +513,72 @@ def check_stop_brake(allow_when_stopped: bool = False) -> None:
         )
 
 
+def load_allowlist_handles() -> Set[str]:
+    """Load approved human handles from comms/ALLOWLIST.txt for invite-only rooms.
+
+    Returns:
+        Set[str]: Lowercase handles explicitly invited to join this room.
+    """
+    if not ALLOWLIST_FILE.exists() or ALLOWLIST_FILE.is_symlink():
+        return set()
+    try:
+        if ALLOWLIST_FILE.stat().st_size > MAX_JSON_BYTES:
+            return set()
+        raw_lines = ALLOWLIST_FILE.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return set()
+    allowed: Set[str] = set()
+    for line in raw_lines:
+        entry = line.strip().lower()
+        if entry and not entry.startswith("#"):
+            allowed.add(entry)
+    return allowed
+
+
+def save_allowlist_handles(handles: Set[str]) -> None:
+    """Persist the sorted invite allowlist to comms/ALLOWLIST.txt atomically.
+
+    Args:
+        handles: Set of lowercase approved human handles.
+    """
+    ensure_layout()
+    assert_no_symlink_in_chain(ALLOWLIST_FILE, ROOT_DIR)
+    header = "# Approved handles when invite_only=true in magi_config.json.\n"
+    body = "".join(f"{h}\n" for h in sorted(handles))
+    atomic_write_text(ALLOWLIST_FILE, header + body, root=ROOT_DIR)
+
+
+def kick_handle(handle: str, block_after: bool = True) -> List[str]:
+    """Force-release every active seat belonging to handle and clear their claims.
+
+    Args:
+        handle: Lowercase human handle to remove from the room.
+        block_after: If True, also add handle to comms/BLOCKED.txt.
+
+    Returns:
+        List[str]: Seat IDs that were force-released.
+    """
+    clean = sanitize_slug(handle, "handle")
+    kicked: List[str] = []
+    # Step 1: Force-release all active seats owned by this handle and clear claims.
+    for seat_id, presence in iter_all_seats():
+        if str(presence.get("handle", "")).lower() == clean and presence.get("status") == "active":
+            presence["status"] = "released"
+            presence["released_at"] = utc_iso()
+            presence["release_reason"] = "kicked_by_host"
+            atomic_write_json(SEATS_DIR / seat_id / "presence.json", presence)
+            atomic_write_json(SEATS_DIR / seat_id / "claims.json", {"seat_id": seat_id, "claims": []})
+            kicked.append(seat_id)
+    # Step 2: Optionally add handle to BLOCKED.txt so future reads ignore them.
+    if block_after:
+        assert_no_symlink_in_chain(BLOCKED_FILE, ROOT_DIR)
+        blocked = load_blocked_handles()
+        blocked.add(clean)
+        header = "# Handles listed here have their messages and claims ignored locally.\n"
+        atomic_write_text(BLOCKED_FILE, header + "".join(f"{h}\n" for h in sorted(blocked)), root=ROOT_DIR)
+    return kicked
+
+
 def load_blocked_handles() -> Set[str]:
     """Load the set of blocked human handles from comms/BLOCKED.txt.
 
@@ -848,6 +915,16 @@ def cmd_sit(args: argparse.Namespace) -> int:
     cli_name = sanitize_slug(args.cli, "cli name")
     raw_host = args.host or "workstation"
     host_label = sanitize_slug(raw_host, "host label")
+
+    # Step 1b: Enforce blocklist and optional invite-only allowlist (fail-closed).
+    if handle in load_blocked_handles():
+        raise SystemExit(f"Access denied: handle '{handle}' is blocked in comms/BLOCKED.txt.")
+    if bool(config.get("invite_only", False)):
+        if handle not in load_allowlist_handles():
+            raise SystemExit(
+                f"Invite-only room: handle '{handle}' is not in comms/ALLOWLIST.txt. "
+                "Ask the host to approve your handle via the Herder GUI or 'python3 magi.py allow <handle>'."
+            )
 
     # Step 2: Check optional max_seats_per_user soft cap without mutating peer seats.
     max_per_user = int(config.get("max_seats_per_user", 0) or 0)
@@ -1704,6 +1781,44 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_allow(args: argparse.Namespace) -> int:
+    """Add or remove an approved handle in comms/ALLOWLIST.txt for invite-only mode.
+
+    Args:
+        args: Parsed CLI arguments (handle, remove).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    ensure_layout()
+    handle = sanitize_slug(args.handle, "handle")
+    allowed = load_allowlist_handles()
+    if args.remove:
+        allowed.discard(handle)
+        action = "Removed"
+    else:
+        allowed.add(handle)
+        action = "Approved"
+    save_allowlist_handles(allowed)
+    print(f"{action} handle '{handle}' in comms/ALLOWLIST.txt.")
+    return 0
+
+
+def cmd_kick(args: argparse.Namespace) -> int:
+    """Force-release all active seats for a handle and optionally block them.
+
+    Args:
+        args: Parsed CLI arguments (handle, no_block).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    ensure_layout()
+    kicked = kick_handle(args.handle, block_after=not args.no_block)
+    print(f"Kicked handle '{args.handle}' (released {len(kicked)} seat(s); blocked={not args.no_block}).")
+    return 0
+
+
 def cmd_block(args: argparse.Namespace) -> int:
     """Add or remove a human handle from comms/BLOCKED.txt.
 
@@ -1914,6 +2029,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_stop.add_argument("--clear", action="store_true", help="Clear comms/STOP")
     p_stop.add_argument("--reason", default="", help="Reason for activating STOP")
     p_stop.set_defaults(func=cmd_stop)
+
+    p_allow = sub.add_parser("allow", help="Approve or remove a handle in comms/ALLOWLIST.txt.")
+    p_allow.add_argument("handle", help="Human handle to approve or remove")
+    p_allow.add_argument("--remove", action="store_true", help="Remove handle from allowlist")
+    p_allow.set_defaults(func=cmd_allow)
+
+    p_kick = sub.add_parser("kick", help="Force-release a handle's seats and block them.")
+    p_kick.add_argument("handle", help="Human handle to kick")
+    p_kick.add_argument("--no-block", action="store_true", help="Release seats without blocking")
+    p_kick.set_defaults(func=cmd_kick)
 
     p_block = sub.add_parser("block", help="Block or unblock a handle locally.")
     p_block.add_argument("handle", help="Handle to block or unblock")

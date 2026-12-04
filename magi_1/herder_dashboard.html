@@ -9,6 +9,7 @@
     :root {
       --bg: #0b0f14;
       --surface: #141b24;
+      --surface-alt: #0f151d;
       --border: #2a3647;
       --text: #f3f6fa;
       --muted: #b0becf;
@@ -21,6 +22,7 @@
       --gray: #94a3b8;
       --gray-bg: #1e2633;
       --accent: #60a5fa;
+      --accent-bg: #102542;
     }
     * { box-sizing: border-box; }
     body {
@@ -56,9 +58,17 @@
       cursor: pointer;
     }
     button:hover { border-color: var(--accent); }
-    button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+    }
+    button.primary { background: var(--accent-bg); border-color: var(--accent); color: #dbeafe; }
     button.danger { background: var(--red-bg); border-color: var(--red); color: #fee2e2; }
     button.ok { background: var(--green-bg); border-color: var(--green); color: #d1fae5; }
+    button.small { font-size: 0.92rem; padding: 8px 14px; }
     .banner {
       padding: 16px 20px;
       border-radius: 12px;
@@ -84,9 +94,71 @@
     .stat-label { color: var(--muted); font-size: 0.95rem; }
     .stat-value { font-size: 2rem; font-weight: 800; margin-top: 4px; }
     h2 { font-size: 1.35rem; margin: 28px 0 14px; }
+    h3 { font-size: 1.1rem; margin: 18px 0 10px; color: var(--muted); }
+    .panel {
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 14px;
+      padding: 20px;
+      margin-bottom: 24px;
+    }
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+      margin-bottom: 16px;
+    }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field.wide { grid-column: span 2; }
+    @media (max-width: 720px) { .field.wide { grid-column: span 1; } }
+    label { font-size: 0.95rem; font-weight: 700; color: var(--muted); }
+    input, select, textarea {
+      font-family: inherit;
+      font-size: 1rem;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 2px solid var(--border);
+      background: var(--surface-alt);
+      color: var(--text);
+      width: 100%;
+    }
+    textarea.invite-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.95rem;
+      min-height: 210px;
+      resize: vertical;
+      margin-top: 12px;
+      line-height: 1.45;
+    }
+    .action-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+    }
+    .status-msg {
+      font-size: 0.98rem;
+      font-weight: 700;
+      color: var(--green);
+      min-height: 1.4em;
+    }
+    .status-msg.err { color: var(--red); }
+    .invite-output { display: none; margin-top: 16px; }
+    .invite-history {
+      margin-top: 16px;
+      padding-top: 14px;
+      border-top: 1px solid var(--border);
+    }
+    .history-list { list-style: none; padding: 0; margin: 0; }
+    .history-item {
+      padding: 8px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.95rem;
+    }
+    .history-item:last-child { border-bottom: none; }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+      grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
       gap: 16px;
     }
     .card {
@@ -94,10 +166,15 @@
       border: 2px solid var(--border);
       border-radius: 14px;
       padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
     }
     .card.active { border-color: var(--green); }
     .card.warn { border-color: var(--amber); }
-    .card.released { opacity: 0.78; border-color: var(--border); }
+    .card.stale { border-color: var(--red); }
+    .card.released { opacity: 0.82; border-color: var(--border); }
     .card-top {
       display: flex;
       justify-content: space-between;
@@ -112,12 +189,40 @@
       font-size: 0.85rem;
       font-weight: 800;
       text-transform: uppercase;
+      white-space: nowrap;
     }
     .badge.active { background: var(--green-bg); color: var(--green); }
     .badge.warn { background: var(--amber-bg); color: var(--amber); }
+    .badge.stale { background: var(--red-bg); color: var(--red); }
     .badge.released { background: var(--gray-bg); color: var(--gray); }
+    .badge.blocked { background: var(--red-bg); color: var(--red); margin-left: 6px; }
     .meta { color: var(--muted); font-size: 0.95rem; margin: 4px 0; }
     .claims-list { margin: 10px 0 0; padding-left: 20px; font-size: 0.95rem; }
+    .card-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 10px;
+      border-top: 1px solid var(--border);
+    }
+    .blocked-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+    }
+    .blocked-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: var(--red-bg);
+      border: 2px solid var(--red);
+      color: #fee2e2;
+      font-weight: 700;
+    }
     .feed {
       background: var(--surface);
       border: 2px solid var(--border);
@@ -133,7 +238,7 @@
   <header>
     <div>
       <h1>MAGI_1 Herder — Live Room Monitor</h1>
-      <div class="subtitle">Unlimited seats &middot; 2-hour inactivity auto-leave law &middot; Auto-refreshes every 2s</div>
+      <div class="subtitle">Unlimited seats &middot; Read-only 2s polling &middot; Explicit 2-hour idle reap</div>
     </div>
     <div class="controls">
       <button type="button" onclick="triggerReap()">Reap Idle (2h)</button>
@@ -147,19 +252,77 @@
 
   <section class="stats" aria-label="Room summary">
     <div class="stat"><div class="stat-label">Plugged In (Active)</div><div class="stat-value" id="activeCount">0</div></div>
-    <div class="stat"><div class="stat-label">Plugged Out (History)</div><div class="stat-value" id="releasedCount">0</div></div>
+    <div class="stat"><div class="stat-label">Stale / Plugged Out</div><div class="stat-value" id="releasedCount">0</div></div>
     <div class="stat"><div class="stat-label">Active File Claims</div><div class="stat-value" id="claimCount">0</div></div>
     <div class="stat"><div class="stat-label">Idle Law</div><div class="stat-value" id="idleLaw">2h</div></div>
   </section>
 
+  <h2>Invite Manager (1-Click Guest Card)</h2>
+  <section class="panel" aria-label="Invite Manager">
+    <div class="form-grid">
+      <div class="field">
+        <label for="inviteTransport">Transport</label>
+        <select id="inviteTransport">
+          <option value="github">GitHub Repo</option>
+          <option value="syncthing">Syncthing Folder</option>
+          <option value="lan">LAN Path</option>
+        </select>
+      </div>
+      <div class="field wide">
+        <label for="inviteTarget">Repo URL / Syncthing Folder ID / LAN Path</label>
+        <input id="inviteTarget" type="text" placeholder="https://github.com/org/magi-room.git" />
+      </div>
+      <div class="field">
+        <label for="inviteGuest">Guest Handle (optional)</label>
+        <input id="inviteGuest" type="text" placeholder="e.g. alex" />
+      </div>
+      <div class="field wide">
+        <label for="inviteNote">Short Note (optional)</label>
+        <input id="inviteNote" type="text" placeholder="e.g. Grab chunk-ui after reading MASTER_HANDOFF.md" />
+      </div>
+    </div>
+    <div class="action-row">
+      <button type="button" class="primary" onclick="generateInvite()">Generate &amp; Copy Invite Card</button>
+      <span id="inviteStatus" class="status-msg" role="status" aria-live="polite"></span>
+    </div>
+
+    <div id="inviteOutput" class="invite-output">
+      <div class="action-row">
+        <label for="inviteCardText">Generated Invite Card</label>
+        <button type="button" class="small ok" onclick="copyInviteCard()">Copy to Clipboard</button>
+        <span id="copyConfirm" class="status-msg" role="status" aria-live="polite"></span>
+      </div>
+      <textarea id="inviteCardText" class="invite-box" readonly aria-label="Generated Invite Card"></textarea>
+    </div>
+
+    <div class="invite-history">
+      <h3>Recent Invites (Local Only)</h3>
+      <ul id="inviteHistoryList" class="history-list">
+        <li class="meta">No invites generated yet.</li>
+      </ul>
+    </div>
+  </section>
+
   <h2>Live Seats (Plug-In / Plug-Out)</h2>
   <section id="seatGrid" class="grid" aria-live="polite"></section>
+
+  <h2>Blocked Handles</h2>
+  <section id="blockedPanel" class="panel" aria-live="polite">
+    <div id="blockedList" class="blocked-list">
+      <span class="meta">No handles are currently blocked.</span>
+    </div>
+  </section>
 
   <h2>Recent Room Activity</h2>
   <section id="roomFeed" class="feed" aria-live="polite"></section>
 
   <script>
     let stopActive = false;
+    let targetTouched = false;
+    let blockedSet = new Set();
+
+    const targetInput = document.getElementById("inviteTarget");
+    targetInput.addEventListener("input", () => { targetTouched = true; });
 
     function esc(value) {
       return String(value ?? "").replace(/[&<>"']/g, c => (
@@ -167,56 +330,194 @@
       ));
     }
 
+    async function copyText(text) {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+      const box = document.getElementById("inviteCardText");
+      box.focus();
+      box.select();
+      return document.execCommand("copy");
+    }
+
+    async function copyInviteCard() {
+      const box = document.getElementById("inviteCardText");
+      const confirmEl = document.getElementById("copyConfirm");
+      if (!box.value) return;
+      try {
+        await copyText(box.value);
+        confirmEl.className = "status-msg";
+        confirmEl.textContent = "Copied!";
+        setTimeout(() => { confirmEl.textContent = ""; }, 2500);
+      } catch (err) {
+        confirmEl.className = "status-msg err";
+        confirmEl.textContent = "Copy failed — select and press Ctrl+C.";
+      }
+    }
+
+    async function generateInvite() {
+      const statusEl = document.getElementById("inviteStatus");
+      const transport = document.getElementById("inviteTransport").value;
+      const target = document.getElementById("inviteTarget").value.trim();
+      const guest = document.getElementById("inviteGuest").value.trim();
+      const note = document.getElementById("inviteNote").value.trim();
+
+      statusEl.className = "status-msg";
+      statusEl.textContent = "";
+      if (!target) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Enter a Repo URL, Syncthing folder ID, or LAN path first.";
+        return;
+      }
+
+      try {
+        const res = await fetch("/api/invite", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ transport, target, guest, note })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Failed to generate invite card.";
+          return;
+        }
+        const outEl = document.getElementById("inviteOutput");
+        const box = document.getElementById("inviteCardText");
+        box.value = data.invite_card || "";
+        outEl.style.display = "block";
+        try {
+          await copyText(box.value);
+          statusEl.className = "status-msg";
+          statusEl.textContent = "Invite card generated & copied!";
+        } catch (_) {
+          statusEl.className = "status-msg";
+          statusEl.textContent = "Invite card generated. Click Copy to Clipboard below.";
+        }
+        await refresh();
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Error contacting local Herder server.";
+      }
+    }
+
+    async function toggleBlock(handle, unblock) {
+      if (!handle) return;
+      try {
+        await fetch("/api/block", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ handle, unblock: Boolean(unblock) })
+        });
+        await refresh();
+      } catch (err) {
+        console.error("Block toggle failed:", err);
+      }
+    }
+
     async function refresh() {
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
         const data = await res.json();
         stopActive = Boolean(data.stop_active);
+        const blockedHandles = Array.isArray(data.blocked_handles) ? data.blocked_handles : [];
+        blockedSet = new Set(blockedHandles.map(h => String(h).toLowerCase()));
+
+        if (!targetTouched && !targetInput.value && data.default_repo_url) {
+          targetInput.value = data.default_repo_url;
+        }
 
         document.getElementById("stopBanner").style.display = stopActive ? "block" : "none";
         const stopBtn = document.getElementById("stopBtn");
         stopBtn.textContent = stopActive ? "Resume Room (Clear STOP)" : "Emergency STOP";
         stopBtn.className = stopActive ? "ok" : "danger";
 
-        document.getElementById("activeCount").textContent = data.active_count;
-        document.getElementById("releasedCount").textContent = data.released_count;
-        document.getElementById("claimCount").textContent = data.claims.length;
-        document.getElementById("idleLaw").textContent = `${Math.round(data.idle_timeout_minutes / 60)}h`;
+        document.getElementById("activeCount").textContent = data.active_count ?? 0;
+        const staleCount = data.stale_count ?? 0;
+        const relCount = data.released_count ?? 0;
+        document.getElementById("releasedCount").textContent = staleCount > 0
+          ? `${staleCount} stale / ${relCount}`
+          : String(relCount);
+        document.getElementById("claimCount").textContent = (data.claims || []).length;
+        document.getElementById("idleLaw").textContent = `${Math.round((data.idle_timeout_minutes || 120) / 60)}h`;
+
+        const historyEl = document.getElementById("inviteHistoryList");
+        const invites = Array.isArray(data.invites) ? data.invites : [];
+        if (!invites.length) {
+          historyEl.innerHTML = '<li class="meta">No invites generated yet.</li>';
+        } else {
+          historyEl.innerHTML = invites.slice().reverse().slice(0, 8).map(inv => `
+            <li class="history-item">
+              <span class="ts">${esc(inv.created_at)}</span>
+              <strong>[${esc(inv.transport)}]</strong>
+              <code>${esc(inv.target)}</code>
+              ${inv.guest ? ` &middot; Guest: <strong>${esc(inv.guest)}</strong>` : ""}
+              ${inv.note ? ` &middot; ${esc(inv.note)}` : ""}
+            </li>
+          `).join("");
+        }
 
         const grid = document.getElementById("seatGrid");
-        if (!data.seats.length) {
+        const seats = Array.isArray(data.seats) ? data.seats : [];
+        if (!seats.length) {
           grid.innerHTML = '<div class="card"><div class="meta">No Magi seated yet. Run <code>python3 magi.py sit --user &lt;handle&gt;</code>.</div></div>';
         } else {
-          grid.innerHTML = data.seats.map(s => {
+          grid.innerHTML = seats.map(s => {
             const isActive = s.status === "active";
+            const isStale = s.status === "stale";
             const warn = isActive && s.minutes_remaining <= 15;
-            const cls = isActive ? (warn ? "warn" : "active") : "released";
-            const label = isActive ? (warn ? "Idle Soon" : "Plugged In") : "Plugged Out";
+            const cls = isActive ? (warn ? "warn" : "active") : (isStale ? "stale" : "released");
+            const label = isActive ? (warn ? "Idle Soon" : "Plugged In") : (isStale ? "Stale (2h+)" : "Plugged Out");
             const timerText = isActive
-              ? `Idle ${s.idle_minutes}m · ${s.minutes_remaining}m left before 2h auto-leave`
-              : `Left: ${esc(s.release_reason || "manual")} (${esc(s.released_at || s.last_seen)})`;
-            const claimsHtml = s.claims.length
+              ? `Idle ${esc(s.idle_minutes)}m · ${esc(s.minutes_remaining)}m left before 2h auto-leave`
+              : (isStale
+                ? `Idle ${esc(s.idle_minutes)}m · Exceeded 2h idle law (click Reap Idle)`
+                : `Left: ${esc(s.release_reason || "manual")} (${esc(s.released_at || s.last_seen)})`);
+            const seatHandle = String(s.handle || "").trim();
+            const isBlocked = Boolean(s.blocked) || (seatHandle && blockedSet.has(seatHandle.toLowerCase()));
+            const blockedBadge = isBlocked ? '<span class="badge blocked">Blocked</span>' : "";
+            const claimsHtml = (s.claims || []).length
               ? '<ul class="claims-list">' + s.claims.map(c => `<li><code>${esc(c.path)}</code> (${esc(c.chunk || "chunk")})</li>`).join("") + '</ul>'
               : '<div class="meta">No active file claims.</div>';
+            const blockBtn = seatHandle
+              ? `<button type="button" class="small ${isBlocked ? "ok" : "danger"}" data-handle="${esc(seatHandle)}" data-unblock="${isBlocked ? "true" : "false"}" onclick="toggleBlock(this.dataset.handle, this.dataset.unblock === 'true')">${isBlocked ? "Unblock" : "Block"} ${esc(seatHandle)}</button>`
+              : "";
             return `
               <article class="card ${cls}">
-                <div class="card-top">
-                  <div class="seat-name">${esc(s.seat_id)}</div>
-                  <span class="badge ${cls}">${label}</span>
+                <div>
+                  <div class="card-top">
+                    <div class="seat-name">${esc(s.seat_id)}${blockedBadge}</div>
+                    <span class="badge ${cls}">${label}</span>
+                  </div>
+                  <div class="meta"><strong>AI:</strong> ${esc(s.cli)} &middot; <strong>Host:</strong> ${esc(s.host)}</div>
+                  <div class="meta">${timerText}</div>
+                  ${claimsHtml}
                 </div>
-                <div class="meta"><strong>AI:</strong> ${esc(s.cli)} &middot; <strong>Host:</strong> ${esc(s.host)}</div>
-                <div class="meta">${timerText}</div>
-                ${claimsHtml}
+                <div class="card-actions">${blockBtn}</div>
               </article>
             `;
           }).join("");
         }
 
+        const blockedListEl = document.getElementById("blockedList");
+        if (!blockedHandles.length) {
+          blockedListEl.innerHTML = '<span class="meta">No handles are currently blocked.</span>';
+        } else {
+          blockedListEl.innerHTML = blockedHandles.map(h => `
+            <span class="blocked-chip">
+              <span>${esc(h)}</span>
+              <button type="button" class="small ok" data-handle="${esc(h)}" onclick="toggleBlock(this.dataset.handle, true)">Unblock</button>
+            </span>
+          `).join("");
+        }
+
         const feed = document.getElementById("roomFeed");
-        if (!data.recent_events.length) {
+        const events = Array.isArray(data.recent_events) ? data.recent_events : [];
+        if (!events.length) {
           feed.innerHTML = '<div class="meta">No room messages yet.</div>';
         } else {
-          feed.innerHTML = data.recent_events.slice().reverse().map(ev => `
+          feed.innerHTML = events.slice().reverse().map(ev => `
             <div class="feed-item">
               <span class="ts">${esc(ev.timestamp)}</span>
               <strong>${esc(ev.from_seat)} &rarr; ${esc(ev.to)}</strong>

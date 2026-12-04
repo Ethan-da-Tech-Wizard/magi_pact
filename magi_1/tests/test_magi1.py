@@ -785,12 +785,49 @@ class TestMagi1Engine(unittest.TestCase):
         presence["last_seen"] = magi.utc_iso(magi.utc_now() - timedelta(minutes=125))
         p_path.write_text(json.dumps(presence), encoding="utf-8")
 
-        # Step 3: Build Herder snapshot and confirm alice-1 was auto-released.
+        # Step 3: Build read-only Herder snapshot and confirm alice-1 is flagged stale.
         snap = herder_gui.build_state_snapshot()
         self.assertEqual(snap["active_count"], 0)
-        self.assertEqual(snap["released_count"], 1)
-        self.assertEqual(snap["seats"][0]["release_reason"], "idle_timeout_120m")
+        self.assertEqual(snap["stale_count"], 1)
         self.assertEqual(len(snap["claims"]), 0)
+
+        # Step 4: Run explicit reap and confirm alice-1 transitions to released.
+        self.assertEqual(magi.reap_idle_seats(), ["alice-1"])
+        snap_after = herder_gui.build_state_snapshot()
+        self.assertEqual(snap_after["released_count"], 1)
+        self.assertEqual(snap_after["seats"][0]["release_reason"], "idle_timeout_120m")
+
+    def test_invite_only_allowlist_and_kick(self) -> None:
+        """Verify invite-only allowlist gating, allow/remove, and kick+block.
+
+        Ensures unapproved handles fail closed when invite_only=True, approved
+        handles can sit, and kicking force-releases seats and blocks the handle.
+        """
+        orig_allow = magi.ALLOWLIST_FILE
+        try:
+            # Step 1: Isolate ALLOWLIST_FILE inside the temp test root.
+            magi.ALLOWLIST_FILE = magi.COMMS_DIR / "ALLOWLIST.txt"
+            magi.CONFIG_FILE.write_text(
+                json.dumps({"invite_only": True, "idle_timeout_minutes": 120}),
+                encoding="utf-8",
+            )
+
+            # Step 2: Uninvited handle fails closed on sit.
+            with self.assertRaises(SystemExit):
+                self._run_cli(["sit", "--user", "stranger", "--cli", "claude"])
+
+            # Step 3: Approve handle via 'allow' and verify sit now succeeds.
+            self.assertEqual(self._run_cli(["allow", "friend"])[0], 0)
+            self.assertEqual(self._run_cli(["sit", "--user", "friend", "--cli", "claude"])[0], 0)
+
+            # Step 4: Kick handle and confirm seat is released and handle is blocked.
+            self.assertEqual(self._run_cli(["kick", "friend"])[0], 0)
+            presence = json.loads((magi.SEATS_DIR / "friend-1" / "presence.json").read_text(encoding="utf-8"))
+            self.assertEqual(presence["status"], "released")
+            self.assertEqual(presence["release_reason"], "kicked_by_host")
+            self.assertIn("friend", magi.load_blocked_handles())
+        finally:
+            magi.ALLOWLIST_FILE = orig_allow
 
     def test_rule16_compliance_of_magi1_sources(self) -> None:
         """Verify magi.py and check_magi1.py themselves pass Rule 16 (>=25% comments).

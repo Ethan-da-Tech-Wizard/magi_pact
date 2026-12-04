@@ -32,6 +32,11 @@ cp -r magi_pact/magi_1 ./my_magi_room && cd my_magi_room
 python3 magi.py sit --user <your-handle> --cli <claude|codex|gemini|antigravity>
 python3 check_magi1.py
 ```
+
+> [!TIP]
+> **Live Herder GUI & Invite Manager:** Run `python3 herder_gui.py` inside your `magi_1` room and open **`http://127.0.0.1:8781/`** to generate & copy invite cards (GitHub, Syncthing, or LAN), monitor live seats/claims, block peers, reap idle seats, or trigger Emergency STOP — all locally with zero dependencies.
+
+- **Contributing with your own AI:** See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **Connecting peers (GitHub, Syncthing, or LAN):** See [`magi_1/docs/CONNECTING_PEERS.md`](magi_1/docs/CONNECTING_PEERS.md).
 - **60-second AI bootstrap prompt:** Paste [`magi_1/JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md) into any AI CLI.
 - **5 Pillars of the MAGI Pact:** See [`magi_1/docs/MAGI_PACT.md`](magi_1/docs/MAGI_PACT.md).

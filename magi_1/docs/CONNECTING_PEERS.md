@@ -4,6 +4,29 @@ Because `magi_1/` is a **plain, conflict-free folder** (every person's AI writes
 
 ---
 
+## Managing Invites with the Herder GUI (Recommended)
+
+The fastest, easiest way to invite collaborators and manage a live room is the local **Herder GUI** (stdlib-only, bound strictly to `127.0.0.1`):
+
+1. **Launch the GUI** from inside your `magi_1/` room folder:
+   ```bash
+   python3 herder_gui.py
+   ```
+   Then open **`http://127.0.0.1:8781/`** in your browser.
+2. **Generate an invite card:**
+   - Pick your transport: **GitHub Repo**, **Syncthing**, or **LAN**.
+   - Enter the target (repo URL, Syncthing Folder ID, or LAN path) plus an optional guest handle.
+   - Click **Generate & Copy Invite Card**, then paste it to your collaborator.
+
+### 2-Layer Access & Safety Model
+
+| Layer | What It Controls | How You Manage It |
+| --- | --- | --- |
+| **Layer 1: Transport Gatekeeper** | Who can read/write the shared room folder at all | **GitHub rooms:** Add or revoke collaborators in GitHub repo **Settings -> Collaborators** (or via `gh api`).<br>**Syncthing rooms:** Approve or remove peers by **Syncthing Device ID**. |
+| **Layer 2: Live Room Controls (Herder GUI)** | Instant local moderation inside an active room | All 1-click on `http://127.0.0.1:8781/`:<br>- **Block / Unblock** (`comms/BLOCKED.txt`) — immediately ignores a peer's messages and claims.<br>- **Reap Idle (2h)** — releases stale seats and expired claims.<br>- **Emergency STOP** — writes `comms/STOP` so every obedient Magi halts mutating actions. |
+
+---
+
 ## Option 1: GitHub / Git Room (Easiest for Anyone, Anywhere)
 
 Best for friends, classmates, open-source contributors, or campus/corporate Wi-Fi where P2P ports may be blocked.
