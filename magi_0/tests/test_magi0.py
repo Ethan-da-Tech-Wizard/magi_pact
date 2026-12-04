@@ -107,6 +107,28 @@ class TestMagi0Fleet(unittest.TestCase):
         magi.main(["stop", "--clear"])
         self.assertEqual(magi.main(["sit", "--cli", "codex", "--host", "node-c"]), 0)
 
+    def test_two_hour_idle_force_leave_law(self) -> None:
+        """Verify MAGI_0 force-releases any seat inactive for >= 2 hours (120m)."""
+        from datetime import timedelta
+
+        # Step 1: Seat Magi 1 and claim a file.
+        magi.main(["sit", "--cli", "claude", "--host", "node-a"])
+        magi.main(["claim", "src/idle.py", "--seat", "1"])
+
+        # Step 2: Backdate Magi 1's last_seen to 121 minutes ago.
+        p_path = magi.seat_dir(1) / "presence.json"
+        presence = json.loads(p_path.read_text(encoding="utf-8"))
+        presence["last_seen"] = magi.utc_iso(magi.utc_now() - timedelta(minutes=121))
+        p_path.write_text(json.dumps(presence), encoding="utf-8")
+
+        # Step 3: Run reap and confirm Seat 1 is force-released and claims cleared.
+        reaped = magi.reap_idle_seats()
+        self.assertEqual(reaped, [1])
+        updated = json.loads(p_path.read_text(encoding="utf-8"))
+        self.assertEqual(updated["status"], "released")
+        self.assertEqual(updated["release_reason"], "idle_timeout_120m")
+        self.assertEqual(len(magi.collect_active_claims()), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

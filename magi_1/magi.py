@@ -50,6 +50,9 @@ STOP_FILE: Path = COMMS_DIR / "STOP"
 BLOCKED_FILE: Path = COMMS_DIR / "BLOCKED.txt"
 CONFIG_FILE: Path = ROOT_DIR / "magi_config.json"
 
+# Default inactivity timeout in minutes (2 hours = 120 minutes) before force-leave.
+DEFAULT_IDLE_TIMEOUT_MINUTES: int = 120
+
 # Allowed structured message kinds in per-seat outbox streams.
 VALID_KINDS: Set[str] = {
     "proposal",
@@ -165,6 +168,7 @@ def load_config() -> Dict[str, Any]:
         "protocol_version": "2.0.0",
         "seat_mode": "unlimited_namespaced",
         "max_seats_per_user": 0,
+        "idle_timeout_minutes": DEFAULT_IDLE_TIMEOUT_MINUTES,
         "default_claim_ttl_minutes": 60,
         "require_pseudocode_plan": True,
         "rule16_min_comment_percent": 25.0,
@@ -489,6 +493,48 @@ def collect_active_claims() -> List[Dict[str, Any]]:
     return active
 
 
+def reap_idle_seats(timeout_minutes: Optional[int] = None) -> List[str]:
+    """Force-release any active seat inactive for >= 2 hours (120 minutes) and clear claims.
+
+    Enforces the MAGI 2-hour inactivity law so dead or abandoned seats never clutter
+    the room or hold stale file claims.
+
+    Args:
+        timeout_minutes: Optional override in minutes; defaults to config (120).
+
+    Returns:
+        List[str]: Seat IDs that were force-released during this sweep.
+    """
+    # Step 1: Resolve timeout threshold (minimum 1 minute, default 120 = 2 hours).
+    config = load_config()
+    limit_min = int(
+        timeout_minutes
+        if timeout_minutes is not None
+        else config.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES)
+    )
+    cutoff = utc_now() - timedelta(minutes=max(1, limit_min))
+    reaped: List[str] = []
+
+    # Step 2: Inspect every active seat and force-leave those past the idle cutoff.
+    for seat_id, presence in iter_all_seats():
+        if presence.get("status") != "active":
+            continue
+        last_seen_raw = str(presence.get("last_seen") or presence.get("joined_at") or "")
+        last_seen = parse_iso(last_seen_raw)
+        if last_seen is None or last_seen <= cutoff:
+            # Step 3: Mark seat released with explicit idle reason and clear its claims.
+            presence["status"] = "released"
+            presence["released_at"] = utc_iso()
+            presence["release_reason"] = f"idle_timeout_{limit_min}m"
+            atomic_write_json(SEATS_DIR / seat_id / "presence.json", presence)
+            atomic_write_json(
+                SEATS_DIR / seat_id / "claims.json",
+                {"seat_id": seat_id, "claims": []},
+            )
+            reaped.append(seat_id)
+    return reaped
+
+
 # ------------------------------------------------------------------------------
 # Subcommand Implementations
 # ------------------------------------------------------------------------------
@@ -503,6 +549,7 @@ def cmd_sit(args: argparse.Namespace) -> int:
     """
     ensure_layout()
     check_stop_brake()
+    reap_idle_seats()
     config = load_config()
 
     # Step 1: Sanitize human handle, AI CLI name, and host label.
@@ -612,6 +659,7 @@ def cmd_who(args: argparse.Namespace) -> int:
         int: Process exit code (0 on success).
     """
     ensure_layout()
+    reap_idle_seats()
     seats = iter_all_seats()
     blocked = load_blocked_handles()
     if not seats:
@@ -958,6 +1006,7 @@ def cmd_claims(args: argparse.Namespace) -> int:
         int: Process exit code (0 on success).
     """
     ensure_layout()
+    reap_idle_seats()
     active = collect_active_claims()
     if args.json:
         print(json.dumps(active, indent=2))
@@ -1190,6 +1239,42 @@ def cmd_block(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reap(args: argparse.Namespace) -> int:
+    """Manually run the 2-hour inactivity force-leave sweep.
+
+    Args:
+        args: Parsed CLI arguments with optional --minutes override.
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    ensure_layout()
+    reaped = reap_idle_seats(args.minutes)
+    if reaped:
+        print(f"Force-released {len(reaped)} idle seat(s): {', '.join(reaped)}")
+    else:
+        print("No idle seats exceeded the inactivity timeout.")
+    return 0
+
+
+def cmd_heartbeat(args: argparse.Namespace) -> int:
+    """Refresh this seat's last_seen timestamp so active work never times out.
+
+    Args:
+        args: Parsed CLI arguments with optional --seat.
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    ensure_layout()
+    seat_id, token = resolve_local_seat(args.seat)
+    presence = verify_seat_ownership(seat_id, token)
+    presence["last_seen"] = utc_iso()
+    atomic_write_json(SEATS_DIR / seat_id / "presence.json", presence)
+    print(f"Heartbeat recorded for {seat_id} at {presence['last_seen']}.")
+    return 0
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
     """Run a quick health check on the MAGI_1 room layout, STOP state, and claims.
 
@@ -1200,6 +1285,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         int: 0 if healthy, 1 if collisions or structural issues are detected.
     """
     ensure_layout()
+    reap_idle_seats()
     issues: List[str] = []
     if STOP_FILE.exists():
         issues.append("comms/STOP is currently ACTIVE.")
@@ -1331,6 +1417,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_block.add_argument("handle", help="Handle to block or unblock")
     p_block.add_argument("--unblock", action="store_true", help="Remove handle from blocklist")
     p_block.set_defaults(func=cmd_block)
+
+    p_reap = sub.add_parser("reap", help="Force-release seats inactive for >= 2 hours.")
+    p_reap.add_argument("--minutes", type=int, default=None, help="Optional idle timeout override in minutes")
+    p_reap.set_defaults(func=cmd_reap)
+
+    p_hb = sub.add_parser("heartbeat", help="Refresh your seat's last_seen activity timestamp.")
+    p_hb.add_argument("--seat", default=None, help="Seat ID")
+    p_hb.set_defaults(func=cmd_heartbeat)
 
     p_doc = sub.add_parser("doctor", help="Check room health and detect claim collisions.")
     p_doc.set_defaults(func=cmd_doctor)

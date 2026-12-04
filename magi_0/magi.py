@@ -42,6 +42,9 @@ STOP_FILE: Path = COMMS_DIR / "STOP"
 # Fixed 32-seat personal fleet grid (strictly first-come, first-served; no orchestrator).
 SEAT_NUMBERS: Tuple[int, ...] = tuple(range(1, 33))
 
+# Mandatory 2-hour (120-minute) inactivity timeout before automatic force-leave.
+IDLE_TIMEOUT_MINUTES: int = 120
+
 # Valid message packet kinds for peer-to-peer fleet communication.
 VALID_KINDS: Set[str] = {
     "proposal",
@@ -317,6 +320,38 @@ def collect_active_claims() -> List[Dict[str, Any]]:
     return active
 
 
+def reap_idle_seats(timeout_minutes: int = IDLE_TIMEOUT_MINUTES) -> List[int]:
+    """Force-release any MAGI_0 seat inactive for >= 2 hours (120 minutes).
+
+    Clears stale file claims on force-released seats so personal multi-device
+    seating stays clean and organized.
+
+    Args:
+        timeout_minutes: Idle threshold in minutes (law default: 120).
+
+    Returns:
+        List[int]: Seat numbers that were force-released.
+    """
+    # Step 1: Compute the UTC inactivity cutoff timestamp.
+    cutoff = utc_now() - timedelta(minutes=max(1, int(timeout_minutes)))
+    reaped: List[int] = []
+    # Step 2: Check all 32 seats and force-release any active seat past the cutoff.
+    for num in SEAT_NUMBERS:
+        sdir = seat_dir(num)
+        presence = read_json_safe(sdir / "presence.json")
+        if not isinstance(presence, dict) or presence.get("status") != "active":
+            continue
+        last_seen = parse_iso(str(presence.get("last_seen") or presence.get("joined_at") or ""))
+        if last_seen is None or last_seen <= cutoff:
+            presence["status"] = "released"
+            presence["released_at"] = utc_iso()
+            presence["release_reason"] = f"idle_timeout_{timeout_minutes}m"
+            atomic_write_json(sdir / "presence.json", presence)
+            atomic_write_json(sdir / "claims.json", {"seat": num, "claims": []})
+            reaped.append(num)
+    return reaped
+
+
 # ------------------------------------------------------------------------------
 # Subcommands
 # ------------------------------------------------------------------------------
@@ -331,6 +366,7 @@ def cmd_sit(args: argparse.Namespace) -> int:
     """
     ensure_layout()
     check_stop_brake()
+    reap_idle_seats()
     cli_name = sanitize_slug(args.cli, "cli name")
     raw_host = args.host or platform.node().split(".")[0] or "node"
     host_label = sanitize_slug(raw_host, "host label")
@@ -404,6 +440,7 @@ def cmd_who(args: argparse.Namespace) -> int:
         int: 0 on success.
     """
     ensure_layout()
+    reap_idle_seats()
     found = False
     for num in SEAT_NUMBERS:
         p = read_json_safe(seat_dir(num) / "presence.json")
@@ -552,6 +589,42 @@ def cmd_claim(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reap(args: argparse.Namespace) -> int:
+    """Manually run the 2-hour inactivity force-leave sweep for MAGI_0.
+
+    Args:
+        args: Parsed CLI arguments with optional --minutes override.
+
+    Returns:
+        int: 0 on success.
+    """
+    ensure_layout()
+    reaped = reap_idle_seats(args.minutes or IDLE_TIMEOUT_MINUTES)
+    if reaped:
+        print(f"Force-released idle seat(s): {', '.join(f'Magi {n}' for n in reaped)}")
+    else:
+        print("No idle seats exceeded the 2-hour inactivity law.")
+    return 0
+
+
+def cmd_heartbeat(args: argparse.Namespace) -> int:
+    """Refresh this seat's last_seen timestamp to stay active.
+
+    Args:
+        args: Parsed CLI arguments.
+
+    Returns:
+        int: 0 on success.
+    """
+    ensure_layout()
+    seat_num, token = resolve_local_seat(args.seat)
+    presence = verify_ownership(seat_num, token)
+    presence["last_seen"] = utc_iso()
+    atomic_write_json(seat_dir(seat_num) / "presence.json", presence)
+    print(f"Heartbeat recorded for Magi {seat_num} at {presence['last_seen']}.")
+    return 0
+
+
 def cmd_stop(args: argparse.Namespace) -> int:
     """Activate or clear the fleet emergency STOP file.
 
@@ -617,6 +690,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_claim.add_argument("--ttl", type=int, default=60)
     p_claim.add_argument("--seat", type=int, default=None)
     p_claim.set_defaults(func=cmd_claim)
+
+    p_reap = sub.add_parser("reap", help="Force-release seats inactive for >= 2 hours.")
+    p_reap.add_argument("--minutes", type=int, default=None)
+    p_reap.set_defaults(func=cmd_reap)
+
+    p_hb = sub.add_parser("heartbeat", help="Refresh your seat's last_seen timestamp.")
+    p_hb.add_argument("--seat", type=int, default=None)
+    p_hb.set_defaults(func=cmd_heartbeat)
 
     p_stop = sub.add_parser("stop", help="Activate or clear comms/STOP.")
     p_stop.add_argument("--clear", action="store_true")

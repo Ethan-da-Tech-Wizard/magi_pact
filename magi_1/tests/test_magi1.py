@@ -234,6 +234,33 @@ class TestMagi1Engine(unittest.TestCase):
         magi.main(["block", "bob"])
         self.assertEqual(len(magi.collect_room_events()), 0)
 
+    def test_two_hour_idle_force_leave_and_herder_snapshot(self) -> None:
+        """Verify seats inactive >= 2 hours are force-released and claims cleared.
+
+        Also verifies herder_gui.build_state_snapshot() reflects active and
+        auto-released seats accurately.
+        """
+        import herder_gui  # noqa: E402
+        from datetime import timedelta
+
+        # Step 1: Seat alice-1 and claim a file after creating a plan.
+        magi.main(["sit", "--user", "alice", "--cli", "claude"])
+        magi.main(["plan", "idle-test", "--goal", "Test idle law", "--files", "workspace/x.py", "--seat", "alice-1"])
+        magi.main(["claim", "workspace/x.py", "--chunk", "idle-test", "--seat", "alice-1"])
+
+        # Step 2: Backdate alice-1's last_seen to 125 minutes ago (> 2 hours).
+        p_path = magi.SEATS_DIR / "alice-1" / "presence.json"
+        presence = json.loads(p_path.read_text(encoding="utf-8"))
+        presence["last_seen"] = magi.utc_iso(magi.utc_now() - timedelta(minutes=125))
+        p_path.write_text(json.dumps(presence), encoding="utf-8")
+
+        # Step 3: Build Herder snapshot and confirm alice-1 was auto-released.
+        snap = herder_gui.build_state_snapshot()
+        self.assertEqual(snap["active_count"], 0)
+        self.assertEqual(snap["released_count"], 1)
+        self.assertEqual(snap["seats"][0]["release_reason"], "idle_timeout_120m")
+        self.assertEqual(len(snap["claims"]), 0)
+
     def test_rule16_compliance_of_magi1_sources(self) -> None:
         """Verify magi.py and check_magi1.py themselves pass Rule 16 (>=25% comments).
 

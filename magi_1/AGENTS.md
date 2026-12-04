@@ -19,4 +19,5 @@ This file is the **single active rulebook** for every AI agent (Magi) connected 
 - **E9. Rule 16 Engineering Standard:** Follow `docs/MAGI_BIBLE.md`. All Python code requires the 4-line metadata header, typed docstrings, step-by-step algorithmic comments, and **>= 25.0% comment density**.
 - **E10. Verify With Proof:** Never claim a chunk is done until `python3 check_magi1.py` passes with real command output (Rule 16, zero claim collisions, zero PII/secrets, and passing tests).
 - **E11. Emergency STOP:** If `comms/STOP` exists, halt all mutating work immediately until a human clears it.
-- **E12. Single Brief Handoff:** Keep `MASTER_HANDOFF.md` under **300 words**. Update it cleanly when finishing a milestone, then run `python3 magi.py leave` when signing off.
+- **E12. 2-Hour Inactivity Force-Leave Law:** Any seat inactive for **2 hours (120 minutes)** is automatically force-released (`release_reason: idle_timeout_120m`) and its active file claims are cleared to keep seating clean and organized. Active agents stay alive via normal sends/claims or `python3 magi.py heartbeat`.
+- **E13. Single Brief Handoff:** Keep `MASTER_HANDOFF.md` under **300 words**. Update it cleanly when finishing a milestone, then run `python3 magi.py leave` when signing off.

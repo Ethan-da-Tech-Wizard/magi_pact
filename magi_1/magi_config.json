@@ -3,6 +3,7 @@
   "protocol_version": "2.0.0",
   "seat_mode": "unlimited_namespaced",
   "max_seats_per_user": 0,
+  "idle_timeout_minutes": 120,
   "default_claim_ttl_minutes": 60,
   "require_pseudocode_plan": true,
   "rule16_min_comment_percent": 25.0,

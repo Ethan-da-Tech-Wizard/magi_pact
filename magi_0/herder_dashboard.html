@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>MAGI_0 Herder — 32-Seat Fleet Monitor</title>
+  <style>
+    :root {
+      --bg: #0b0f14; --surface: #141b24; --border: #2a3647;
+      --text: #f3f6fa; --muted: #b0becf;
+      --green: #34d399; --green-bg: #0b2e22;
+      --amber: #fbbf24; --amber-bg: #332506;
+      --red: #f87171; --red-bg: #3b1111;
+      --gray: #94a3b8; --gray-bg: #1e2633; --accent: #60a5fa;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 24px; background: var(--bg); color: var(--text);
+           font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; font-size: 18px; }
+    header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+             gap: 16px; padding-bottom: 18px; border-bottom: 2px solid var(--border); margin-bottom: 24px; }
+    h1 { margin: 0; font-size: 1.8rem; }
+    .subtitle { color: var(--muted); font-size: 1rem; margin-top: 4px; }
+    button { font-size: 1rem; font-weight: 700; padding: 12px 18px; border-radius: 10px;
+             border: 2px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+    button.danger { background: var(--red-bg); border-color: var(--red); color: #fee2e2; }
+    button.ok { background: var(--green-bg); border-color: var(--green); color: #d1fae5; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+    .card { background: var(--surface); border: 2px solid var(--border); border-radius: 12px; padding: 14px; }
+    .card.active { border-color: var(--green); }
+    .card.warn { border-color: var(--amber); }
+    .card.open { opacity: 0.65; }
+    .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .badge { padding: 3px 9px; border-radius: 999px; font-size: 0.8rem; font-weight: 800; text-transform: uppercase; }
+    .badge.active { background: var(--green-bg); color: var(--green); }
+    .badge.warn { background: var(--amber-bg); color: var(--amber); }
+    .badge.open { background: var(--gray-bg); color: var(--gray); }
+    .meta { color: var(--muted); font-size: 0.9rem; margin: 3px 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>MAGI_0 Herder — 32-Seat Personal Fleet</h1>
+      <div class="subtitle">First-come, first-served &middot; 2-hour inactivity auto-leave law &middot; Refreshes every 2s</div>
+    </div>
+    <div>
+      <button type="button" onclick="triggerReap()">Reap Idle (2h)</button>
+      <button type="button" id="stopBtn" class="danger" onclick="toggleStop()">Emergency STOP</button>
+    </div>
+  </header>
+  <section id="seatGrid" class="grid" aria-live="polite"></section>
+  <script>
+    let stopActive = false;
+    function esc(v) { return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+    async function refresh() {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      const data = await res.json();
+      stopActive = Boolean(data.stop_active);
+      const btn = document.getElementById("stopBtn");
+      btn.textContent = stopActive ? "Resume Fleet" : "Emergency STOP";
+      btn.className = stopActive ? "ok" : "danger";
+      document.getElementById("seatGrid").innerHTML = data.seats.map(s => {
+        const active = s.status === "active";
+        const warn = active && s.minutes_remaining <= 15;
+        const cls = active ? (warn ? "warn" : "active") : "open";
+        const label = active ? (warn ? "Idle Soon" : "Plugged In") : "Open";
+        const detail = active
+          ? `${esc(s.cli)} @ ${esc(s.host)}<br/>${s.minutes_remaining}m left (2h law)`
+          : (s.release_reason ? `Last: ${esc(s.release_reason)}` : "Ready for sit");
+        return `<article class="card ${cls}"><div class="top"><strong>Magi ${s.seat}</strong><span class="badge ${cls}">${label}</span></div><div class="meta">${detail}</div></article>`;
+      }).join("");
+    }
+    async function triggerReap() { await fetch("/api/reap", { method: "POST" }); await refresh(); }
+    async function toggleStop() {
+      await fetch("/api/stop", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ clear: stopActive }) });
+      await refresh();
+    }
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

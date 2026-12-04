@@ -27,7 +27,10 @@ python3 magi.py send --to all --kind result --packet BUILD-01 "Tests passing."
 # 5. Read your inbox
 python3 magi.py inbox --all
 
-# 6. Release your seat when finished
+# 6. Watch all 32 seats live in the Herder GUI (127.0.0.1:8780)
+python3 herder_gui.py
+
+# 7. Release your seat when finished (2-hour inactivity auto-releases automatically)
 python3 magi.py leave
 ```
 

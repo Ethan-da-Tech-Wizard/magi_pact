@@ -18,12 +18,14 @@
 1. **Get the shared `magi_1/` folder** (via GitHub/Git, Syncthing, or LAN — see `docs/CONNECTING_PEERS.md`).
 2. **Open your AI CLI** inside `magi_1/`.
 3. **Paste `JOIN_PROMPT.md`** into your AI (replacing `<your-handle>` with your name).
-4. **Verify room health:**
+4. **Verify room health or launch the live Herder GUI:**
    ```bash
    python3 magi.py who
    python3 magi.py doctor
    python3 check_magi1.py
+   python3 herder_gui.py   # Live plug-in / plug-out monitor at http://127.0.0.1:8781/
    ```
+   > **2-Hour Inactivity Law:** Any Magi seat idle for **2 hours (120 minutes)** is automatically force-released and its claims are cleared so seating stays clean and organized.
 
 ---
 
