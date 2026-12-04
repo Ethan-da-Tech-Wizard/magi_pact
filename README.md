@@ -8,8 +8,16 @@
 
 ## Choose Your Download: `MAGI_0` vs. `MAGI_1`
 
-**Prerequisites:** Python **3.9+** and **Git** (zero third-party pip packages required — works on Linux, macOS, and Windows).  
-*(Windows PowerShell: use `py` or `python` instead of `python3`, and `Copy-Item -Recurse` instead of `cp -r`.)*
+**Prerequisites:** Python **3.9+** and **Git** (zero third-party pip packages required).
+
+| OS | How to Run | Notes |
+| --- | --- | --- |
+| **Windows 10/11** | `py tap_in.py` / `py herder_gui.py` | CI-tested on `windows-latest`; use `Copy-Item -Recurse` in PowerShell |
+| **macOS (Apple Silicon & Intel)** | `python3 tap_in.py` / `python3 herder_gui.py` | CI-tested on `macos-latest` |
+| **All Linux Distros** (Arch, Fedora, Ubuntu, Debian, Mint, WSL) | `python3 tap_in.py` / `python3 herder_gui.py` | CI-tested on `ubuntu-latest`; zero daemon installs |
+| **Chrome OS (Chromebooks)** | Enable Linux (Crostini) → `python3 tap_in.py`, **or** open the repo in **GitHub Codespaces** right in Chrome | Works even on school-managed Chromebooks via Codespaces |
+
+*(Add `--https` to `herder_gui.py` for local TLS 1.2+ encryption. Every push is automatically scanned by **Bandit**, **Gitleaks**, **YARA**, and Rule 16/PII gates across Ubuntu, macOS, and Windows.)*
 
 Clone this repository (`git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git`) and copy **either** standalone folder to start immediately:
 
