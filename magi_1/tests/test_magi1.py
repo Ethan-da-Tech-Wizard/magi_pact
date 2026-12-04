@@ -830,32 +830,53 @@ class TestMagi1Engine(unittest.TestCase):
             magi.ALLOWLIST_FILE = orig_allow
 
     def test_solo_pair_and_group_collaboration_modes(self) -> None:
-        """Verify solo (1), pair (2), and group (3+ unlimited) human caps.
+        """Verify solo (1), pair (2), and group (3+ unlimited) human caps and CLI mode.
 
         Confirms a single human can still open multiple AI seats in solo/pair
-        mode while additional humans beyond the mode cap fail closed.
+        mode while additional humans beyond the mode cap fail closed, and tests
+        cmd_mode display, STOP guard, get_work_mode fallback, and count_active_humans.
         """
-        # Step 1: Switch to solo mode (max 1 human).
+        # Step 1: Switch to solo mode (max 1 human) and confirm display output.
         self.assertEqual(self._run_cli(["mode", "solo"])[0], 0)
+        self.assertEqual(magi.get_work_mode(), "solo")
         self.assertEqual(self._run_cli(["sit", "--user", "alice", "--cli", "claude"])[0], 0)
-        # Same human can still open a 2nd AI seat in solo mode.
+        # Same human can still open a 2nd AI seat (alice-2) in solo mode.
         self.assertEqual(self._run_cli(["sit", "--user", "alice", "--cli", "codex"])[0], 0)
-        # Second human is rejected in solo mode.
+        self.assertEqual(magi.count_active_humans(), {"alice"})
+        # Second human (bob) is blocked in solo mode.
         with self.assertRaises(SystemExit):
             self._run_cli(["sit", "--user", "bob", "--cli", "gemini"])
 
-        # Step 2: Switch to pair mode (max 2 humans).
+        # Step 2: Switch to pair mode (max 2 humans); bob-1 and bob-2 both allowed.
         self.assertEqual(self._run_cli(["mode", "pair"])[0], 0)
+        self.assertEqual(magi.get_work_mode(), "pair")
         self.assertEqual(self._run_cli(["sit", "--user", "bob", "--cli", "gemini"])[0], 0)
-        # Third human is rejected in pair mode.
+        self.assertEqual(self._run_cli(["sit", "--user", "bob", "--cli", "claude"])[0], 0)
+        self.assertEqual(magi.count_active_humans(), {"alice", "bob"})
+        # Third human (carol) is blocked in pair mode.
         with self.assertRaises(SystemExit):
-            self._run_cli(["sit", "--user", "charlie", "--cli", "claude"])
+            self._run_cli(["sit", "--user", "carol", "--cli", "claude"])
 
-        # Step 3: Switch to group mode (3+ unlimited humans).
+        # Step 3: Switch to group mode (3+ unlimited humans); carol and dana allowed.
         self.assertEqual(self._run_cli(["mode", "group"])[0], 0)
-        self.assertEqual(self._run_cli(["sit", "--user", "charlie", "--cli", "claude"])[0], 0)
+        self.assertEqual(self._run_cli(["sit", "--user", "carol", "--cli", "claude"])[0], 0)
         self.assertEqual(self._run_cli(["sit", "--user", "dana", "--cli", "codex"])[0], 0)
-        self.assertEqual(len(magi.get_active_humans()), 4)
+        self.assertEqual(len(magi.count_active_humans()), 4)
+
+        # Step 4: Read-only 'mode' prints current mode and active humans cleanly.
+        rc_view, out_view = self._run_cli(["mode"])
+        self.assertEqual(rc_view, 0)
+        self.assertIn("group", out_view.lower())
+        self.assertIn("alice", out_view)
+
+        # Step 5: Mutating 'mode' fails closed when comms/STOP is active.
+        self.assertEqual(self._run_cli(["stop", "--reason", "Mode guard test"])[0], 0)
+        with self.assertRaises(SystemExit):
+            self._run_cli(["mode", "solo"])
+        self.assertEqual(self._run_cli(["stop", "--clear"])[0], 0)
+
+        # Step 6: get_work_mode falls back safely to 'group' on invalid values.
+        self.assertEqual(magi.get_work_mode({"work_mode": "invalid_mode"}), "group")
 
     def test_rule16_compliance_of_magi1_sources(self) -> None:
         """Verify magi.py and check_magi1.py themselves pass Rule 16 (>=25% comments).

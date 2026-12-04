@@ -456,6 +456,75 @@ class TestTapInAndLiveHerderE2E(unittest.TestCase):
         self.assertTrue(output.strip())
         self.assertIn("alice-1", output)
 
+    def test_https_tls_security_headers_and_csrf_token(self) -> None:
+        """Verify live HTTPS/TLS 1.2+, strict security headers, and X-Herder-Token.
+
+        Spins up a real TLS-wrapped loopback Herder server, confirms HSTS/CSP/
+        nosniff/DENY headers, confirms POST without X-Herder-Token returns 403,
+        and confirms POST with the valid session token returns 200.
+        """
+        import shutil
+        import ssl
+
+        if shutil.which("openssl") is None:
+            self.skipTest("openssl not installed on this host")
+
+        # Step 1: Boot a live HTTPS Herder server on an ephemeral loopback port.
+        tls_server = herder_gui.create_herder_server(port=0, use_https=True, require_token=True)
+        tls_port = tls_server.server_address[1]
+        token = getattr(tls_server, "csrf_token", "")
+        self.assertTrue(len(token) >= 32)
+        tls_thread = threading.Thread(target=tls_server.serve_forever, daemon=True)
+        tls_thread.start()
+
+        # Trust only the freshly generated local self-signed cert in this test.
+        cert_file = magi.LOCAL_DIR / "tls" / "herder.crt"
+        client_ctx = ssl.create_default_context(cafile=str(cert_file))
+        base = f"https://127.0.0.1:{tls_port}"
+        try:
+            # Step 2: GET / over HTTPS and verify all security headers + injected token.
+            with urllib.request.urlopen(f"{base}/", context=client_ctx, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                self.assertIn("strict-transport-security", hdrs)
+                self.assertIn("content-security-policy", hdrs)
+                self.assertEqual(hdrs.get("x-frame-options"), "DENY")
+                self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+                self.assertEqual(hdrs.get("referrer-policy"), "no-referrer")
+                html = resp.read().decode("utf-8")
+                self.assertIn(token, html)
+
+            # Step 3: POST without X-Herder-Token must fail closed with 403.
+            bad_req = urllib.request.Request(
+                f"{base}/api/collab_mode",
+                data=json.dumps({"mode": "pair"}).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                urllib.request.urlopen(bad_req, context=client_ctx, timeout=5)
+            self.assertEqual(ctx_err.exception.code, 403)
+
+            # Step 4: POST with valid X-Herder-Token succeeds with 200.
+            good_req = urllib.request.Request(
+                f"{base}/api/collab_mode",
+                data=json.dumps({"mode": "pair"}).encode("utf-8"),
+                method="POST",
+                headers={
+                    "Content-Type": "application/json",
+                    "Origin": base,
+                    "X-Herder-Token": token,
+                },
+            )
+            with urllib.request.urlopen(good_req, context=client_ctx, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                body = json.loads(resp.read().decode("utf-8"))
+                self.assertEqual(body["collaboration_mode"], "pair")
+                self.assertEqual(body["max_humans"], 2)
+        finally:
+            tls_server.shutdown()
+            tls_server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

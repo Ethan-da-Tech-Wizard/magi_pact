@@ -56,6 +56,27 @@ REQUIRED_ROOM_FILES: Tuple[str, ...] = (
 # Pattern for stripping HTML comments when summarizing MASTER_HANDOFF.md.
 HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
+# Human-readable labels for the three MAGI_1 room work modes.
+WORK_MODE_LABELS: Dict[str, str] = {
+    "solo": "SOLO (1 human)",
+    "pair": "PAIR (2 humans)",
+    "group": "GROUP (3+ humans)",
+}
+
+
+def format_work_mode(mode: str) -> str:
+    """Format a validated work mode into a clear ASCII orientation label.
+
+    Args:
+        mode: Work mode string ('solo', 'pair', or 'group').
+
+    Returns:
+        str: Display label such as 'SOLO (1 human)' or 'GROUP (3+ humans)'.
+    """
+    # Normalize mode name and fall back to GROUP if unrecognized.
+    clean = str(mode or "").strip().lower()
+    return WORK_MODE_LABELS.get(clean, WORK_MODE_LABELS["group"])
+
 
 # ------------------------------------------------------------------------------
 # ASCII-Safe Output & Room Text Loaders
@@ -311,6 +332,30 @@ def check_room_access(handle: str) -> bool:
             print("=" * 68)
             return False
 
+    # Step 4: Fail closed if work_mode human cap would be exceeded by a new human.
+    work_mode = magi.get_work_mode(config)
+    human_limit = magi.WORK_MODE_HUMAN_LIMITS.get(work_mode, 0)
+    if human_limit > 0:
+        idle_limit = int(config.get("idle_timeout_minutes", magi.DEFAULT_IDLE_TIMEOUT_MINUTES))
+        active_humans = magi.count_active_humans(idle_limit)
+        if handle not in active_humans and len(active_humans) >= human_limit:
+            next_mode = "pair" if work_mode == "solo" else "group"
+            mode_label = format_work_mode(work_mode)
+            active_list = ", ".join(
+                to_ascii_safe(magi.sanitize_display_text(h, max_chars=64))
+                for h in sorted(active_humans)
+            )
+            print("=" * 68)
+            print(f"ROOM CAPACITY REACHED -- WORK MODE IS {mode_label}")
+            print("=" * 68)
+            print(f"Handle '{handle}' cannot join while the room is in '{work_mode}' mode.")
+            if active_list:
+                print(f"Currently active human(s): {active_list}")
+            print("Ask the room host to expand the room via the Herder GUI or run:")
+            print(f"  python3 magi.py mode {next_mode}")
+            print("=" * 68)
+            return False
+
     return True
 
 
@@ -337,7 +382,16 @@ def claim_seat(handle: str, cli_name: str, host_label: str) -> Optional[str]:
     try:
         rc = magi.cmd_sit(sit_args)
     except SystemExit as exc:
-        print(f"[ERROR] Could not claim seat: {to_ascii_safe(str(exc))}")
+        msg = to_ascii_safe(str(exc))
+        # Render work_mode cap rejections with friendly host-switch guidance.
+        if "mode" in msg.lower() and ("max" in msg.lower() or "human" in msg.lower()):
+            print("=" * 68)
+            print("ROOM CAPACITY REACHED -- WORK MODE LIMIT")
+            print("=" * 68)
+            print(msg)
+            print("=" * 68)
+        else:
+            print(f"[ERROR] Could not claim seat: {msg}")
         return None
     if rc != 0:
         print(f"[ERROR] magi.cmd_sit returned exit code {rc}.")
@@ -380,12 +434,14 @@ def print_orientation_card(seat_id: str) -> None:
     active_claims = magi.collect_active_claims()
 
     # Step 3: Render the ASCII-safe TAPPED IN Orientation Card header and seat summary.
+    work_mode_label = format_work_mode(magi.get_work_mode(config))
     print("")
     print("=" * 68)
     print(f"TAPPED IN -- MAGI_1 ROOM ORIENTATION CARD ({room_name})")
     print("=" * 68)
     print(f"Your Seat ID : {to_ascii_safe(seat_id)}")
     print(f"Seat Folder  : comms/seats/{to_ascii_safe(seat_id)}/")
+    print(f"Work Mode    : {work_mode_label}")
     print("")
 
     # Step 3b: Show concise MASTER_HANDOFF.md summary for instant context.

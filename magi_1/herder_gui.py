@@ -30,8 +30,11 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
+import os
 import secrets
+import ssl
 import subprocess
 import sys
 import webbrowser
@@ -386,6 +389,40 @@ def update_invite_mode(invite_only: bool) -> bool:
     config["invite_only"] = bool(invite_only)
     magi.atomic_write_json(magi.CONFIG_FILE, config)
     return bool(config["invite_only"])
+
+
+def set_work_mode(raw_mode: str) -> Dict[str, Any]:
+    """Validate and atomically update the room work mode in magi_config.json.
+
+    Synchronizes work_mode, collaboration_mode, and max_humans so both CLI
+    and Herder GUI consumers always observe the same active mode and cap.
+
+    Args:
+        raw_mode: Target mode string ('solo', 'pair', or 'group').
+
+    Returns:
+        Dict[str, Any]: Dictionary containing work_mode, human_limit,
+            collaboration_mode, and max_humans.
+
+    Raises:
+        ValueError: If raw_mode is not in magi.VALID_WORK_MODES.
+    """
+    # Step 1: Normalize and validate the requested work mode string.
+    mode = str(raw_mode or "").strip().lower()
+    if mode not in magi.VALID_WORK_MODES:
+        raise ValueError(
+            f"Invalid work_mode '{raw_mode}'. Must be one of: {', '.join(magi.VALID_WORK_MODES)}."
+        )
+    # Step 2: Ensure layout exists and persist updated mode atomically.
+    magi.ensure_layout()
+    updated_cfg = magi.set_collaboration_mode(mode)
+    limit = magi.WORK_MODE_HUMAN_LIMITS[mode]
+    return {
+        "work_mode": mode,
+        "human_limit": limit,
+        "collaboration_mode": updated_cfg["collaboration_mode"],
+        "max_humans": updated_cfg["max_humans"],
+    }
 
 
 def update_allowlist_handle(raw_handle: str, remove: bool = False) -> List[str]:
@@ -821,17 +858,19 @@ def build_state_snapshot() -> Dict[str, Any]:
     seats_out.sort(key=lambda s: (status_rank.get(s["status"], 2), s["seat_id"]))
     recent_events = [_sanitize_event(ev) for ev in magi.collect_room_events()[-20:]]
 
-    collab_mode = str(config.get("collaboration_mode", "group")).lower()
-    default_cap = magi.COLLAB_MODES.get(collab_mode, 0)
-    raw_cap = config.get("max_humans", default_cap)
-    max_humans = int(default_cap if raw_cap is None else raw_cap)
-    active_humans = sorted(magi.get_active_humans(idle_limit))
+    work_mode = magi.get_work_mode(config)
+    human_limit = magi.WORK_MODE_HUMAN_LIMITS[work_mode]
+    raw_cap = config.get("max_humans", human_limit)
+    max_humans = int(human_limit if raw_cap is None else raw_cap) if work_mode == "group" else human_limit
+    active_humans = sorted(magi.count_active_humans(idle_limit))
 
     return {
         "room": magi.sanitize_display_text(config.get("room_name", "MAGI_1"), max_chars=64),
         "stop_active": magi.STOP_FILE.exists(),
         "invite_only": bool(config.get("invite_only", False)),
-        "collaboration_mode": collab_mode,
+        "work_mode": work_mode,
+        "human_limit": human_limit,
+        "collaboration_mode": work_mode,
         "max_humans": max_humans,
         "active_humans": active_humans,
         "allowlist": sorted(magi.load_allowlist_handles()),
@@ -895,7 +934,7 @@ def is_valid_loopback_origin(origin_header: Optional[str]) -> bool:
         return True
     parsed = urlsplit(cleaned)
     return (
-        parsed.scheme == "http"
+        parsed.scheme in ("http", "https")
         and parsed.hostname in ALLOWED_LOOPBACK_HOSTS
         and parsed.username is None
         and parsed.password is None
@@ -915,8 +954,29 @@ class HerderHandler(BaseHTTPRequestHandler):
         """Suppress noisy per-poll HTTP request logs in the terminal."""
         return
 
+    def _send_security_headers(self) -> None:
+        """Emit defense-in-depth HTTP security headers on every response.
+
+        Enforces strict CSP, anti-clickjacking, nosniff, zero referrer leakage,
+        cross-origin isolation, and HSTS when serving over TLS/HTTPS.
+        """
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; script-src 'self' 'unsafe-inline'; "
+            "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        )
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), usb=()")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        if getattr(self.server, "is_https", False):
+            self.send_header("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+
     def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
-        """Write a JSON response with no-store cache headers.
+        """Write a JSON response with no-store cache and security headers.
 
         Args:
             payload: JSON-serializable object.
@@ -924,6 +984,7 @@ class HerderHandler(BaseHTTPRequestHandler):
         """
         body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
+        self._send_security_headers()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(body)))
@@ -931,10 +992,10 @@ class HerderHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _check_post_security(self) -> bool:
-        """Enforce loopback Host and Origin CSRF checks on all POST requests.
+        """Enforce loopback Host, Origin, and per-session CSRF token on POST.
 
         Returns:
-            bool: True if request passes CSRF checks, False after sending 403.
+            bool: True if request passes all security checks, False after 403.
         """
         host_header = self.headers.get("Host")
         origin_header = self.headers.get("Origin")
@@ -946,6 +1007,16 @@ class HerderHandler(BaseHTTPRequestHandler):
                 status=HTTPStatus.FORBIDDEN,
             )
             return False
+        # Verify per-session 256-bit CSRF token when enabled on the server instance.
+        expected_token = getattr(self.server, "csrf_token", "")
+        if expected_token:
+            supplied = (self.headers.get("X-Herder-Token") or "").strip()
+            if not hmac.compare_digest(supplied, expected_token):
+                self._send_json(
+                    {"error": "forbidden: missing or invalid X-Herder-Token"},
+                    status=HTTPStatus.FORBIDDEN,
+                )
+                return False
         return True
 
     def _read_json_body(self) -> Optional[Dict[str, Any]]:
@@ -991,8 +1062,13 @@ class HerderHandler(BaseHTTPRequestHandler):
                     {"error": "herder_dashboard.html missing"}, HTTPStatus.NOT_FOUND
                 )
                 return
-            body = DASHBOARD_FILE.read_bytes()
+            raw_html = DASHBOARD_FILE.read_text(encoding="utf-8")
+            # Inject per-session CSRF token meta tag into the served HTML page.
+            session_token = getattr(self.server, "csrf_token", "")
+            raw_html = raw_html.replace("__HERDER_CSRF_TOKEN__", session_token)
+            body = raw_html.encode("utf-8")
             self.send_response(HTTPStatus.OK)
+            self._send_security_headers()
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
@@ -1080,19 +1156,16 @@ class HerderHandler(BaseHTTPRequestHandler):
                 self._send_json({"blocked_handles": blocked_handles})
                 return
 
+            if self.path == "/api/work_mode":
+                # Validate and atomically persist solo (1), pair (2), or group (3+).
+                result = set_work_mode(str(body.get("work_mode", "")))
+                self._send_json(result)
+                return
+
             if self.path == "/api/collab_mode":
-                # Validate and atomically switch between solo (1), pair (2), and group (3+).
-                raw_mode = str(body.get("mode", "")).strip().lower()
-                if raw_mode not in magi.COLLAB_MODES:
-                    raise ValueError("Field 'mode' must be 'solo', 'pair', or 'group'.")
-                # Persist updated collaboration_mode and max_humans in magi_config.json.
-                updated_cfg = magi.set_collaboration_mode(raw_mode)
-                self._send_json(
-                    {
-                        "collaboration_mode": updated_cfg["collaboration_mode"],
-                        "max_humans": updated_cfg["max_humans"],
-                    }
-                )
+                # Legacy alias supporting {"mode": "solo"|"pair"|"group"}.
+                result = set_work_mode(str(body.get("mode", "")))
+                self._send_json(result)
                 return
 
             if self.path in ("/api/access_mode", "/api/invite_mode"):
@@ -1145,14 +1218,117 @@ class HerderHandler(BaseHTTPRequestHandler):
         self._send_json({"error": "not found"}, status=HTTPStatus.NOT_FOUND)
 
 
+def ensure_local_tls_cert(tls_dir: Optional[Path] = None) -> Tuple[Path, Path]:
+    """Ensure a local loopback ECDSA P-256 TLS certificate exists in .magi_local/tls/.
+
+    Generates a self-signed certificate restricted to IP:127.0.0.1 and DNS:localhost
+    with strict 0600 key permissions so local HTTPS works with zero cloud dependencies.
+
+    Args:
+        tls_dir: Optional directory for cert/key storage; defaults to .magi_local/tls.
+
+    Returns:
+        Tuple[Path, Path]: (cert_path, key_path) pair.
+
+    Raises:
+        RuntimeError: Fail-closed if openssl is missing or cert generation fails.
+    """
+    target_dir = tls_dir or (magi.LOCAL_DIR / "tls")
+    target_dir.mkdir(parents=True, exist_ok=True)
+    cert_path = target_dir / "herder.crt"
+    key_path = target_dir / "herder.key"
+    if cert_path.exists() and key_path.exists():
+        return cert_path, key_path
+
+    # Step 1: Generate an ECDSA P-256 loopback-only self-signed certificate via openssl.
+    cmd = [
+        "openssl",
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-nodes",
+        "-days",
+        "365",
+        "-subj",
+        "/CN=127.0.0.1",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1,DNS:localhost",
+        "-keyout",
+        str(key_path),
+        "-out",
+        str(cert_path),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0 or not cert_path.exists() or not key_path.exists():
+        raise RuntimeError(
+            "Failed to generate local TLS certificate via openssl. "
+            "Install openssl or provide --cert and --key."
+        )
+    # Step 2: Lock private key permissions to owner read/write only on POSIX.
+    if os.name == "posix":
+        os.chmod(key_path, 0o600)
+    return cert_path, key_path
+
+
+def create_herder_server(
+    port: int = 8781,
+    use_https: bool = True,
+    cert_path: Optional[Path] = None,
+    key_path: Optional[Path] = None,
+    require_token: bool = True,
+) -> ThreadingHTTPServer:
+    """Create a hardened loopback ThreadingHTTPServer with TLS 1.2+ and CSRF token.
+
+    Args:
+        port: Loopback TCP port (0 for ephemeral test port).
+        use_https: Enable TLS 1.2+ HTTPS (recommended default: True).
+        cert_path: Optional custom PEM certificate path.
+        key_path: Optional custom PEM private key path.
+        require_token: Enable per-session 256-bit X-Herder-Token on POST.
+
+    Returns:
+        ThreadingHTTPServer: Bound server ready for serve_forever().
+    """
+    server = ThreadingHTTPServer(("127.0.0.1", port), HerderHandler)
+    # Attach a fresh 256-bit per-session CSRF token if enabled.
+    setattr(server, "csrf_token", secrets.token_urlsafe(32) if require_token else "")
+    setattr(server, "is_https", False)
+
+    if use_https:
+        # Resolve or generate loopback TLS certificate and wrap socket in TLS 1.2+.
+        c_path, k_path = (
+            (cert_path, key_path)
+            if (cert_path and key_path)
+            else ensure_local_tls_cert()
+        )
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(certfile=str(c_path), keyfile=str(k_path))
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        setattr(server, "is_https", True)
+    return server
+
+
 def main() -> int:
-    """Start the loopback-only MAGI_1 Herder GUI server.
+    """Start the hardened loopback-only MAGI_1 Herder GUI server (HTTPS default).
 
     Returns:
         int: Process exit code.
     """
-    parser = argparse.ArgumentParser(description="MAGI_1 Live Herder GUI (127.0.0.1 only).")
+    parser = argparse.ArgumentParser(
+        description="MAGI_1 Live Herder GUI (127.0.0.1, HTTPS/TLS 1.2+ by default)."
+    )
     parser.add_argument("--port", type=int, default=8781, help="Loopback port (default: 8781)")
+    parser.add_argument(
+        "--no-https",
+        action="store_true",
+        help="Explicitly disable local HTTPS (not recommended)",
+    )
+    parser.add_argument("--cert", default="", help="Optional custom TLS certificate PEM path")
+    parser.add_argument("--key", default="", help="Optional custom TLS private key PEM path")
     parser.add_argument(
         "--open",
         action="store_true",
@@ -1160,10 +1336,20 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    # Bind strictly to 127.0.0.1 so local controls are never exposed on LAN/WAN.
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), HerderHandler)
-    url = f"http://127.0.0.1:{args.port}/"
-    print(f"MAGI_1 Herder GUI running at {url} (Ctrl+C to stop)")
+    use_https = not args.no_https
+    c_path = Path(args.cert) if args.cert else None
+    k_path = Path(args.key) if args.key else None
+    # Bind strictly to 127.0.0.1 with TLS 1.2+ and per-session CSRF token.
+    server = create_herder_server(
+        port=args.port,
+        use_https=use_https,
+        cert_path=c_path,
+        key_path=k_path,
+        require_token=True,
+    )
+    scheme = "https" if use_https else "http"
+    url = f"{scheme}://127.0.0.1:{args.port}/"
+    print(f"MAGI_1 Herder GUI running at {url} (TLS 1.2+={use_https}; Ctrl+C to stop)")
     if args.open:
         # Launch the user's default browser only after the loopback socket is bound.
         webbrowser.open(url)

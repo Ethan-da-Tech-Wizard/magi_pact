@@ -609,6 +609,45 @@ class TestHerderGui(unittest.TestCase):
         self.assertEqual(file_entry["live_sha256"], new_hash)
         self.assertTrue(file_entry["drifted"])
 
+    def test_post_work_mode_updates_config_and_state(self) -> None:
+        """Verify POST /api/work_mode switches solo/pair/group and updates /api/state.
+
+        Confirms work_mode, active_humans, and human_limit appear in /api/state,
+        valid modes persist atomically to magi_config.json, and invalid modes
+        fail closed with HTTP 400.
+        """
+        # Step 1: Seed two active seats for alice (same human) and one for bob.
+        self._seed_stale_seat("alice-1", "alice", hours_ago=0)
+        self._seed_stale_seat("alice-2", "alice", hours_ago=0)
+        self._seed_stale_seat("bob-1", "bob", hours_ago=0)
+
+        # Step 2: Verify initial /api/state exposes group mode, limit 0, and distinct humans.
+        status_init, snap_init = self._request("GET", "/api/state")
+        self.assertEqual(status_init, 200)
+        self.assertEqual(snap_init["work_mode"], "group")
+        self.assertEqual(snap_init["human_limit"], 0)
+        self.assertEqual(snap_init["active_humans"], ["alice", "bob"])
+
+        # Step 3: Switch to solo, pair, and back to group via POST /api/work_mode.
+        for mode_name, expected_limit in (("solo", 1), ("pair", 2), ("group", 0)):
+            status_m, data_m = self._request(
+                "POST", "/api/work_mode", payload={"work_mode": mode_name}
+            )
+            # Confirm HTTP 200, response fields, persisted config, and /api/state.
+            self.assertEqual(status_m, 200)
+            self.assertEqual(data_m["work_mode"], mode_name)
+            self.assertEqual(data_m["human_limit"], expected_limit)
+            self.assertEqual(magi.load_config().get("work_mode"), mode_name)
+            _, snap_m = self._request("GET", "/api/state")
+            self.assertEqual(snap_m["work_mode"], mode_name)
+            self.assertEqual(snap_m["human_limit"], expected_limit)
+
+        # Step 4: Invalid work_mode value must fail closed with HTTP 400.
+        bad_status, _ = self._request(
+            "POST", "/api/work_mode", payload={"work_mode": "invalid"}
+        )
+        self.assertEqual(bad_status, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

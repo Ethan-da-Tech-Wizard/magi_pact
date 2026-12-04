@@ -8,14 +8,18 @@
 # PURPOSE:       Fail-closed verification gate for MAGI_1 rooms. Audits Rule 16
 #                comment density (configured via magi_config.json) and 4-line
 #                file headers, case-insensitive cross-seat claim collisions,
-#                symlink safety, expanded PII/secret leakage, MASTER_HANDOFF
-#                word budget, and executes the MAGI_1 unit test suite.
+#                symlink safety, expanded PII/secret leakage, binary/dropper
+#                threats and optional YARA rules, MASTER_HANDOFF word budget,
+#                and executes the MAGI_1 unit test suite.
 #
 # CHANGE HISTORY:
 #   2026-12-03  Magi 2  Initial MAGI_1 verification gate conforming to Rule 16.
 #   2026-12-04  Magi 2  Hardened PII/secret scanner, fail-closed symlink audit,
 #                       config-driven Rule 16 threshold, 4-line header check,
 #                       case-insensitive collision check, and UTF-8 test runner.
+#   2026-12-04  Magi 2  Added Gate 5 zero-dependency threat scanner (magic bytes,
+#                       double extensions, dropper/reverse-shell/cred heuristics)
+#                       and optional real YARA CLI integration.
 # ==============================================================================
 
 """Automated fail-closed verification gate for MAGI_1."""
@@ -27,13 +31,14 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tokenize
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 
 # Ensure local magi.py can be imported regardless of current working directory.
 ROOT_DIR: Path = Path(__file__).resolve().parent
@@ -164,6 +169,95 @@ SCANNED_EXTENSIONS: Set[str] = {
     ".go",
     ".rs",
 }
+
+# Room content directories audited by the threat and YARA scanner.
+THREAT_SCAN_DIRS: Tuple[str, ...] = ("workspace", "shared", "candidates", "plans")
+
+# Subdirectories skipped during threat/YARA scans (includes ruleset directory).
+THREAT_SKIP_DIRS: Set[str] = SKIP_DIRS | {"security"}
+
+# Maximum seconds allowed per YARA CLI directory scan invocation.
+YARA_TIMEOUT_SECONDS: int = 15
+
+# Document/media lure extensions frequently abused in double-extension attacks.
+DOUBLE_EXT_LURES: Set[str] = {
+    ".pdf",
+    ".md",
+    ".txt",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".doc",
+    ".docx",
+    ".xls",
+    ".xlsx",
+    ".csv",
+    ".json",
+    ".yaml",
+    ".yml",
+    ".zip",
+}
+
+# Executable or script final extensions flagged when paired with a lure extension.
+DOUBLE_EXT_EXECS: Set[str] = {
+    ".exe",
+    ".sh",
+    ".bat",
+    ".cmd",
+    ".scr",
+    ".ps1",
+    ".vbs",
+    ".msi",
+    ".dll",
+    ".com",
+    ".pif",
+    ".hta",
+}
+
+# Binary magic-byte signatures constructed via concatenation to avoid self-hits.
+ELF_MAGIC: bytes = b"\x7f" + b"ELF"
+PE_DOS_MAGIC: bytes = b"M" + b"Z"
+PE_NT_SIGNATURE: bytes = b"P" + b"E\x00\x00"
+MACHO_MAGICS: Tuple[bytes, ...] = (
+    b"\xcf\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xce",
+)
+
+# Zero-dependency heuristic patterns for droppers, reverse shells, and cred theft.
+# Built via string concatenation so check_magi1.py never false-positives on itself.
+THREAT_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+    (
+        "download_and_execute",
+        re.compile(
+            r"\b(?:cu" + r"rl|wg" + r"et)\s+[^\r\n|]{1,256}\|\s*(?:ba)?" + r"sh\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "encoded_powershell",
+        re.compile(
+            r"\bpower" + r"shell(?:\.exe)?\s+[^\r\n]{0,128}-(?:e|ec|enc|encodedcommand)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "reverse_shell_indicator",
+        re.compile(
+            r"(?:/dev/" + r"tcp/|\bnc(?:at)?\s+[^\r\n]{0,64}-e\b)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "credential_harvest_indicator",
+        re.compile(
+            r"(?:~/\.s" + r"sh/id_|/etc/sha" + r"dow\b|gh/hos" + r"ts\.yml\b)",
+            re.IGNORECASE,
+        ),
+    ),
+]
 
 
 # ------------------------------------------------------------------------------
@@ -504,6 +598,173 @@ def check_pii_and_secrets() -> List[str]:
     return failures
 
 
+# ------------------------------------------------------------------------------
+# Threat Heuristics & Optional YARA CLI Audit
+# ------------------------------------------------------------------------------
+def _has_disguised_double_extension(file_path: Path) -> bool:
+    """Return True if a filename ends with a lure extension plus an executable suffix.
+
+    Args:
+        file_path: File path to inspect.
+
+    Returns:
+        bool: True for patterns like '.pdf.exe', '.md.sh', '.txt.bat', '.png.scr'.
+    """
+    # Require at least two suffixes so normal single-extension files pass quickly.
+    suffixes = [sfx.lower() for sfx in file_path.suffixes]
+    if len(suffixes) < 2:
+        return False
+    return suffixes[-2] in DOUBLE_EXT_LURES and suffixes[-1] in DOUBLE_EXT_EXECS
+
+
+def _detect_binary_magic(raw_bytes: bytes) -> Optional[str]:
+    """Inspect leading bytes for ELF, PE, or Mach-O executable headers.
+
+    Args:
+        raw_bytes: Raw file prefix bytes.
+
+    Returns:
+        Optional[str]: Executable format label if detected, otherwise None.
+    """
+    # Check ELF magic bytes at offset 0.
+    if raw_bytes.startswith(ELF_MAGIC):
+        return "ELF executable"
+    # Check Windows PE header (MZ at offset 0 plus PE\\0\\0 within header region).
+    if raw_bytes.startswith(PE_DOS_MAGIC) and PE_NT_SIGNATURE in raw_bytes[:4096]:
+        return "PE executable"
+    # Check 32-bit and 64-bit Mach-O magic headers at offset 0.
+    if raw_bytes.startswith(MACHO_MAGICS):
+        return "Mach-O executable"
+    return None
+
+
+def _run_optional_yara_scan(base_dir: Path, target_dir: Path) -> List[str]:
+    """Run the system yara CLI against a room directory when available.
+
+    Args:
+        base_dir: Room root directory containing security/magi_rules.yar.
+        target_dir: Existing subdirectory to scan recursively.
+
+    Returns:
+        List[str]: List of YARA rule hit or execution error messages.
+    """
+    # Step 1: Verify both the yara binary and the room ruleset exist.
+    yara_bin = shutil.which("yara")
+    rules_path = base_dir / "security" / "magi_rules.yar"
+    if not yara_bin or not rules_path.is_file() or rules_path.is_symlink():
+        return []
+
+    # Step 2: Execute yara recursively with a bounded 15-second timeout.
+    try:
+        proc = subprocess.run(
+            [yara_bin, "-r", str(rules_path), str(target_dir)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=YARA_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        rel_dir = target_dir.relative_to(base_dir).as_posix()
+        return [f"YARA scan timed out after {YARA_TIMEOUT_SECONDS}s in {rel_dir}"]
+    except OSError as exc:
+        rel_dir = target_dir.relative_to(base_dir).as_posix()
+        return [f"YARA scan failed to execute in {rel_dir}: {exc}"]
+
+    # Step 3: Fail closed on YARA syntax/runtime errors and collect rule hits.
+    findings: List[str] = []
+    if proc.returncode != 0:
+        err_msg = proc.stderr.strip() or f"exit code {proc.returncode}"
+        findings.append(f"YARA CLI error: {err_msg}")
+        return findings
+
+    for line in proc.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        parts = stripped.split(None, 1)
+        rule_name = parts[0]
+        raw_match_path = parts[1] if len(parts) > 1 else str(target_dir)
+        try:
+            match_rel = Path(raw_match_path).resolve().relative_to(base_dir.resolve())
+            if any(seg in THREAT_SKIP_DIRS for seg in match_rel.parts):
+                continue
+            display_path = match_rel.as_posix()
+        except ValueError:
+            display_path = raw_match_path
+        findings.append(f"YARA rule '{rule_name}' matched in {display_path}")
+    return findings
+
+
+def check_threats_and_yara(root_dir: Optional[Path] = None) -> List[str]:
+    """Audit room content directories for binaries, droppers, and YARA hits.
+
+    Scans workspace/, shared/, candidates/, and plans/ (when present) using a
+    built-in zero-dependency heuristic scanner plus optional system yara CLI.
+
+    Args:
+        root_dir: Optional override for the MAGI_1 root directory (defaults to ROOT_DIR).
+
+    Returns:
+        List[str]: List of threat findings (empty if clean).
+    """
+    base_dir = root_dir if root_dir is not None else ROOT_DIR
+    failures: List[str] = []
+
+    # Step 1: Iterate over each room content directory if it exists and is safe.
+    for dir_name in THREAT_SCAN_DIRS:
+        target_dir = base_dir / dir_name
+        if not target_dir.exists() or target_dir.is_symlink() or not target_dir.is_dir():
+            continue
+
+        # Step 2: Walk files without following symlinks and apply built-in heuristics.
+        for dirpath, dirnames, filenames in os.walk(target_dir, followlinks=False):
+            current_dir = Path(dirpath)
+            dirnames.sort()
+            filenames.sort()
+            dirnames[:] = [
+                dname
+                for dname in dirnames
+                if dname not in THREAT_SKIP_DIRS and not (current_dir / dname).is_symlink()
+            ]
+
+            for fname in filenames:
+                file_path = current_dir / fname
+                if file_path.is_symlink() or not file_path.is_file():
+                    continue
+                rel = file_path.relative_to(base_dir).as_posix()
+
+                # Check for disguised double extensions (e.g., notes.pdf.exe).
+                if _has_disguised_double_extension(file_path):
+                    failures.append(f"Disguised double-extension file detected in {rel}")
+
+                # Read up to MAX_SCAN_BYTES once for both magic-byte and text scans.
+                try:
+                    with open(file_path, "rb") as handle:
+                        raw_bytes = handle.read(MAX_SCAN_BYTES)
+                except OSError as exc:
+                    failures.append(f"Unreadable file during threat scan ({rel}): {exc}")
+                    continue
+
+                # Check binary executable magic headers.
+                binary_kind = _detect_binary_magic(raw_bytes)
+                if binary_kind is not None:
+                    failures.append(f"Binary {binary_kind} detected in {rel}")
+                    continue
+
+                # Check text-based dropper, reverse-shell, and credential heuristics.
+                content = raw_bytes.decode("utf-8", errors="replace")
+                for label, pattern in THREAT_PATTERNS:
+                    if pattern.search(content):
+                        failures.append(f"Threat heuristic '{label}' detected in {rel}")
+
+        # Step 3: Run optional system yara CLI scan over the same target directory.
+        failures.extend(_run_optional_yara_scan(base_dir, target_dir))
+
+    return failures
+
+
 def run_unit_tests() -> Tuple[bool, str]:
     """Execute the MAGI_1 stdlib unittest suite with explicit UTF-8 decoding.
 
@@ -542,13 +803,18 @@ def main() -> int:
     parser.add_argument("--skip-tests", action="store_true", help="Skip unittest execution")
     args = parser.parse_args()
 
-    # Step 1: Collect failures across all static and protocol checks.
+    # Step 1: Collect failures across all static, security, and protocol checks.
     all_failures: Dict[str, List[str]] = {
         "Rule 16": check_rule16_all(),
         "Claim Collisions": check_claim_collisions(),
         "Handoff Budget": check_handoff_budget(),
         "PII & Secrets": check_pii_and_secrets(),
+        "Threats & YARA": check_threats_and_yara(),
     }
+
+    # Inform CLI users when the optional system yara binary is not installed.
+    if shutil.which("yara") is None:
+        print("[INFO] Optional 'yara' CLI not found; using built-in heuristic threat scanner.")
 
     # Step 2: Run unit tests unless explicitly skipped, always reporting gate status.
     test_ok = True

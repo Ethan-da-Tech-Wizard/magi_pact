@@ -57,12 +57,16 @@ CONFIG_FILE: Path = ROOT_DIR / "magi_config.json"
 # Default inactivity timeout in minutes (2 hours = 120 minutes) before force-leave.
 DEFAULT_IDLE_TIMEOUT_MINUTES: int = 120
 
-# Built-in collaboration modes mapping mode name -> default max distinct humans (0 = unlimited).
-COLLAB_MODES: Dict[str, int] = {
+# Valid collaborative work modes and distinct human caps (0 = unlimited).
+VALID_WORK_MODES: Tuple[str, ...] = ("solo", "pair", "group")
+WORK_MODE_HUMAN_LIMITS: Dict[str, int] = {
     "solo": 1,
     "pair": 2,
     "group": 0,
 }
+
+# Built-in collaboration modes alias mapping mode name -> default max distinct humans.
+COLLAB_MODES: Dict[str, int] = dict(WORK_MODE_HUMAN_LIMITS)
 
 # Strict claim TTL bounds in minutes (1 minute to 24 hours).
 MIN_CLAIM_TTL_MINUTES: int = 1
@@ -292,6 +296,7 @@ def load_config() -> Dict[str, Any]:
         "room_name": "MAGI_1",
         "protocol_version": "2.0.0",
         "seat_mode": "unlimited_namespaced",
+        "work_mode": "group",
         "collaboration_mode": "group",
         "max_humans": 0,
         "max_seats_per_user": 0,
@@ -304,6 +309,17 @@ def load_config() -> Dict[str, Any]:
     loaded = read_json_safe(CONFIG_FILE)
     if isinstance(loaded, dict):
         defaults.update(loaded)
+        # Keep work_mode and collaboration_mode synchronized when only one is set.
+        if "work_mode" in loaded and "collaboration_mode" not in loaded:
+            norm_wm = str(loaded.get("work_mode", "") or "").strip().lower()
+            if norm_wm in VALID_WORK_MODES:
+                defaults["collaboration_mode"] = norm_wm
+                if "max_humans" not in loaded:
+                    defaults["max_humans"] = WORK_MODE_HUMAN_LIMITS[norm_wm]
+        elif "collaboration_mode" in loaded and "work_mode" not in loaded:
+            norm_cm = str(loaded.get("collaboration_mode", "") or "").strip().lower()
+            if norm_cm in VALID_WORK_MODES:
+                defaults["work_mode"] = norm_cm
     return defaults
 
 
@@ -523,6 +539,62 @@ def check_stop_brake(allow_when_stopped: bool = False) -> None:
         )
 
 
+def get_work_mode(config: Optional[Dict[str, Any]] = None) -> str:
+    """Return the validated room work mode ('solo', 'pair', or 'group').
+
+    Falls back safely to 'group' if the field is missing or unrecognized.
+
+    Args:
+        config: Optional pre-loaded config dictionary; loads from disk if None.
+
+    Returns:
+        str: Validated work mode name ('solo', 'pair', or 'group').
+    """
+    # Step 1: Read configuration without mutating disk state.
+    cfg = config if config is not None else load_config()
+    raw_mode = str(
+        cfg.get("work_mode") or cfg.get("collaboration_mode") or "group"
+    ).strip().lower()
+    # Step 2: Return validated mode or default safely to 'group'.
+    if raw_mode in VALID_WORK_MODES:
+        return raw_mode
+    return "group"
+
+
+def count_active_humans(idle_limit: Optional[int] = None) -> Set[str]:
+    """Return distinct lowercased handles of active, non-stale, non-blocked seats.
+
+    Read-only helper used to enforce solo/pair/group human caps while permitting
+    each active human to sit multiple AI seats (<handle>-<N>).
+
+    Args:
+        idle_limit: Optional idle timeout override in minutes; defaults to config.
+
+    Returns:
+        Set[str]: Distinct lowercase human handles currently active in the room.
+    """
+    # Step 1: Resolve idle timeout threshold and current handle blocklist.
+    if idle_limit is None:
+        cfg = load_config()
+        limit = int(cfg.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES))
+    else:
+        limit = int(idle_limit)
+    blocked = load_blocked_handles()
+    humans: Set[str] = set()
+
+    # Step 2: Collect distinct handles across all active, non-stale, non-blocked seats.
+    for seat_id, presence in iter_all_seats():
+        if presence.get("status") != "active" or is_seat_stale(presence, limit):
+            continue
+        raw_handle = str(presence.get("handle", "")).strip().lower()
+        prefix = seat_prefix_of(seat_id)
+        owner = raw_handle or prefix
+        if not owner or owner in blocked or prefix in blocked or seat_id.lower() in blocked:
+            continue
+        humans.add(owner)
+    return humans
+
+
 def get_active_humans(idle_limit: Optional[int] = None) -> Set[str]:
     """Return the set of distinct non-stale active human handles in the room.
 
@@ -532,23 +604,14 @@ def get_active_humans(idle_limit: Optional[int] = None) -> Set[str]:
     Returns:
         Set[str]: Lowercase handles with at least one non-stale active seat.
     """
-    cfg = load_config()
-    limit = int(idle_limit if idle_limit is not None else cfg.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES))
-    blocked = load_blocked_handles()
-    humans: Set[str] = set()
-    for seat_id, presence in iter_all_seats():
-        if presence.get("status") != "active" or is_seat_stale(presence, limit):
-            continue
-        owner = seat_id.rsplit("-", 1)[0].lower() if "-" in seat_id else str(presence.get("handle", "")).lower()
-        if owner and owner not in blocked:
-            humans.add(owner)
-    return humans
+    return count_active_humans(idle_limit)
 
 
 def set_collaboration_mode(mode: str, max_humans: Optional[int] = None) -> Dict[str, Any]:
     """Switch the room between solo (1), pair (2), and group (3+ unlimited) modes.
 
-    Atomically persists collaboration_mode and max_humans in magi_config.json.
+    Atomically persists work_mode, collaboration_mode, and max_humans in
+    magi_config.json.
 
     Args:
         mode: One of 'solo', 'pair', or 'group'.
@@ -560,20 +623,21 @@ def set_collaboration_mode(mode: str, max_humans: Optional[int] = None) -> Dict[
     Raises:
         SystemExit: If mode is unknown or max_humans is invalid.
     """
-    # Step 1: Validate collaboration mode name.
+    # Step 1: Validate work/collaboration mode name.
     clean_mode = mode.strip().lower()
-    if clean_mode not in COLLAB_MODES:
+    if clean_mode not in VALID_WORK_MODES:
         raise SystemExit(f"Error: invalid mode '{mode}'. Choose from: solo, pair, group.")
     # Step 2: Determine max distinct humans cap for this mode.
-    cap = COLLAB_MODES[clean_mode] if max_humans is None else int(max_humans)
+    cap = WORK_MODE_HUMAN_LIMITS[clean_mode] if max_humans is None else int(max_humans)
     if cap < 0:
         raise SystemExit("Error: --max-humans must be >= 0 (0 means unlimited).")
     if clean_mode == "solo":
         cap = 1
     elif clean_mode == "pair":
         cap = 2
-    # Step 3: Persist updated config atomically.
+    # Step 3: Persist updated config atomically with synchronized mode keys.
     cfg = load_config()
+    cfg["work_mode"] = clean_mode
     cfg["collaboration_mode"] = clean_mode
     cfg["max_humans"] = cap
     atomic_write_json(CONFIG_FILE, cfg)
@@ -994,18 +1058,22 @@ def cmd_sit(args: argparse.Namespace) -> int:
             )
 
     # Step 1c: Enforce solo (1), pair (2), or group (3+ / unlimited) human cap.
-    collab_mode = str(config.get("collaboration_mode", "group")).lower()
-    default_cap = COLLAB_MODES.get(collab_mode, 0)
-    raw_cap = config.get("max_humans", default_cap)
-    max_humans = int(default_cap if raw_cap is None else raw_cap)
-    if max_humans > 0:
-        active_humans = get_active_humans(idle_limit)
-        if handle not in active_humans and len(active_humans) >= max_humans:
-            current_list = ", ".join(sorted(active_humans))
+    work_mode = get_work_mode(config)
+    mode_limit = WORK_MODE_HUMAN_LIMITS[work_mode]
+    if work_mode == "group":
+        raw_cap = config.get("max_humans", 0)
+        human_limit = int(0 if raw_cap is None else raw_cap)
+    else:
+        human_limit = mode_limit
+    if human_limit > 0:
+        active_humans = count_active_humans(idle_limit)
+        if handle not in active_humans and len(active_humans) >= human_limit:
+            next_hint = "'pair' or 'group'" if work_mode == "solo" else "'group'"
+            next_cmd = "pair" if work_mode == "solo" else "group"
+            unit = "human" if human_limit == 1 else "humans"
             raise SystemExit(
-                f"Room mode '{collab_mode}' allows at most {max_humans} human(s) "
-                f"(currently active: {current_list}). "
-                "Switch to 'pair' or 'group' via 'python3 magi.py mode group' or the Herder GUI."
+                f"Room is in '{work_mode}' mode (max {human_limit} {unit}). "
+                f"Ask the host to switch to {next_hint} mode: python3 magi.py mode {next_cmd}"
             )
 
     # Step 2: Check optional max_seats_per_user soft cap without mutating peer seats.
@@ -1864,7 +1932,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 
 def cmd_mode(args: argparse.Namespace) -> int:
-    """View or switch MAGI_1 collaboration mode (solo, pair, or group).
+    """View or switch MAGI_1 work mode (solo, pair, or group).
 
     Args:
         args: Parsed CLI arguments (mode, max_humans).
@@ -1874,17 +1942,23 @@ def cmd_mode(args: argparse.Namespace) -> int:
     """
     ensure_layout()
     if not args.mode:
+        # Step 1: Display current work mode and distinct active human handles.
         cfg = load_config()
-        mode = str(cfg.get("collaboration_mode", "group"))
-        cap = int(cfg.get("max_humans", COLLAB_MODES.get(mode, 0)) or 0)
+        mode = get_work_mode(cfg)
+        cap = WORK_MODE_HUMAN_LIMITS[mode]
+        if mode == "group":
+            cap = int(cfg.get("max_humans", 0) or 0)
         cap_label = "unlimited (3+)" if cap == 0 else str(cap)
-        humans = sorted(get_active_humans())
-        print(f"Collaboration mode: {mode} (max humans: {cap_label}; active humans: {len(humans)})")
+        humans = sorted(count_active_humans())
+        humans_str = ", ".join(sanitize_display_text(h) for h in humans) if humans else "(none)"
+        print(f"Work mode: {mode} (max humans: {cap_label}; active humans ({len(humans)}): {humans_str})")
         return 0
+    # Step 2: Guard mode changes behind the emergency STOP brake.
     check_stop_brake()
-    updated = set_collaboration_mode(args.mode, args.max_humans)
+    max_humans_arg = getattr(args, "max_humans", None)
+    updated = set_collaboration_mode(args.mode, max_humans_arg)
     cap_label = "unlimited (3+)" if updated["max_humans"] == 0 else str(updated["max_humans"])
-    print(f"Switched MAGI_1 to '{updated['collaboration_mode']}' mode (max humans: {cap_label}).")
+    print(f"Switched MAGI_1 to '{updated['work_mode']}' mode (max humans: {cap_label}).")
     return 0
 
 

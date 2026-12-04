@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark" />
+  <meta name="herder-token" content="__HERDER_CSRF_TOKEN__" />
   <title>MAGI_0 Herder — 32-Seat Fleet Monitor</title>
   <style>
     :root {
@@ -51,6 +52,15 @@
   </header>
   <section id="seatGrid" class="grid" aria-live="polite"></section>
   <script>
+    const _HERDER_CSRF = (document.querySelector('meta[name="herder-token"]') || {}).content || "";
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = function(url, opts) {
+      const cfg = Object.assign({}, opts || {});
+      if (cfg.method && String(cfg.method).toUpperCase() === "POST" && _HERDER_CSRF && !_HERDER_CSRF.startsWith("__")) {
+        cfg.headers = Object.assign({}, cfg.headers || {}, { "X-Herder-Token": _HERDER_CSRF });
+      }
+      return _origFetch(url, cfg);
+    };
     let stopActive = false;
     function esc(v) { return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
     async function refresh() {

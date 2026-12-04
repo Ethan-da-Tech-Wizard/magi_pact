@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark" />
+  <meta name="herder-token" content="__HERDER_CSRF_TOKEN__" />
   <title>MAGI_1 Herder — Live Seat Monitor</title>
   <style>
     :root {
@@ -376,13 +377,13 @@
   <section class="panel" aria-label="Room Access and Allowlist">
     <div class="access-header" style="margin-bottom:14px;">
       <div class="action-row">
-        <span><strong>Team Size Mode:</strong></span>
+        <span><strong>Work Mode:</strong></span>
         <span id="collabBadge" class="badge active">Group (3+ Unlimited)</span>
       </div>
-      <div class="controls">
-        <button type="button" id="btnModeSolo" onclick="setCollabMode('solo')">Solo (1)</button>
-        <button type="button" id="btnModePair" onclick="setCollabMode('pair')">Pair (2)</button>
-        <button type="button" id="btnModeGroup" onclick="setCollabMode('group')">Group (3+)</button>
+      <div class="controls" role="group" aria-label="Work Mode Selector">
+        <button type="button" id="btnModeSolo" aria-pressed="false" onclick="setWorkMode('solo')">Solo (1)</button>
+        <button type="button" id="btnModePair" aria-pressed="false" onclick="setWorkMode('pair')">Pair (2)</button>
+        <button type="button" id="btnModeGroup" aria-pressed="true" onclick="setWorkMode('group')">Group (3+)</button>
       </div>
     </div>
     <div class="access-header">
@@ -485,6 +486,16 @@
   <section id="roomFeed" class="feed" aria-live="polite"></section>
 
   <script>
+    // Automatically attach the per-session X-Herder-Token CSRF header to all POST calls.
+    const _HERDER_CSRF = (document.querySelector('meta[name="herder-token"]') || {}).content || "";
+    const _origFetch = window.fetch.bind(window);
+    window.fetch = function(url, opts) {
+      const cfg = Object.assign({}, opts || {});
+      if (cfg.method && String(cfg.method).toUpperCase() === "POST" && _HERDER_CSRF && !_HERDER_CSRF.startsWith("__")) {
+        cfg.headers = Object.assign({}, cfg.headers || {}, { "X-Herder-Token": _HERDER_CSRF });
+      }
+      return _origFetch(url, cfg);
+    };
     let stopActive = false;
     let inviteOnly = false;
     let targetTouched = false;
@@ -615,22 +626,23 @@
       }
     }
 
-    async function setCollabMode(mode) {
+    async function setWorkMode(mode) {
       const statusEl = document.getElementById("allowStatus");
       try {
-        const res = await fetch("/api/collab_mode", {
+        const res = await fetch("/api/work_mode", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ mode })
+          body: JSON.stringify({ work_mode: mode })
         });
         const data = await res.json();
         if (!res.ok) {
           statusEl.className = "status-msg err";
-          statusEl.textContent = data.error || "Failed to update collaboration mode.";
+          statusEl.textContent = data.error || "Failed to update work mode.";
           return;
         }
+        const activeMode = String(data.work_mode || data.collaboration_mode || mode).toUpperCase();
         statusEl.className = "status-msg";
-        statusEl.textContent = `Switched to ${data.collaboration_mode.toUpperCase()} mode.`;
+        statusEl.textContent = `Switched to ${activeMode} work mode.`;
         await refresh();
       } catch (err) {
         statusEl.className = "status-msg err";
@@ -844,15 +856,21 @@
 
         const activeHumans = Array.isArray(data.active_humans) ? data.active_humans.length : 0;
         document.getElementById("activeCount").textContent = `${data.active_count ?? 0} / ${activeHumans}`;
-        const cmode = String(data.collaboration_mode || "group").toLowerCase();
+        const cmode = String(data.work_mode || data.collaboration_mode || "group").toLowerCase();
         const modeLabels = { solo: "Solo (1 Human)", pair: "Pair (2 Humans)", group: "Group (3+ Unlimited)" };
         document.getElementById("collabModeStat").textContent = cmode.toUpperCase();
         const collabBadge = document.getElementById("collabBadge");
         collabBadge.textContent = modeLabels[cmode] || cmode.toUpperCase();
         collabBadge.className = cmode === "solo" ? "badge released" : (cmode === "pair" ? "badge warn" : "badge active");
-        document.getElementById("btnModeSolo").className = cmode === "solo" ? "ok" : "";
-        document.getElementById("btnModePair").className = cmode === "pair" ? "ok" : "";
-        document.getElementById("btnModeGroup").className = cmode === "group" ? "ok" : "";
+        const soloBtn = document.getElementById("btnModeSolo");
+        const pairBtn = document.getElementById("btnModePair");
+        const groupBtn = document.getElementById("btnModeGroup");
+        soloBtn.className = cmode === "solo" ? "ok" : "";
+        pairBtn.className = cmode === "pair" ? "ok" : "";
+        groupBtn.className = cmode === "group" ? "ok" : "";
+        soloBtn.setAttribute("aria-pressed", String(cmode === "solo"));
+        pairBtn.setAttribute("aria-pressed", String(cmode === "pair"));
+        groupBtn.setAttribute("aria-pressed", String(cmode === "group"));
         const staleCount = data.stale_count ?? 0;
         const relCount = data.released_count ?? 0;
         document.getElementById("releasedCount").textContent = staleCount > 0
