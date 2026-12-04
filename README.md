@@ -101,6 +101,7 @@ Sync `./my_personal_fleet` across your own machines using Syncthing (keep `.stig
 ### Key Guides
 - **60-Second AI Bootstrap Prompt:** [`magi_1/JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md)
 - **Connecting Peers (GitHub, Syncthing, LAN):** [`magi_1/docs/CONNECTING_PEERS.md`](magi_1/docs/CONNECTING_PEERS.md)
+- **Git & GitHub Workflow Guide (Solo / Pair / Group 1:1 Mapping):** [`docs/GIT_AND_GITHUB_WORKFLOW.md`](docs/GIT_AND_GITHUB_WORKFLOW.md)
 - **5 Pillars of the MAGI Pact:** [`magi_1/docs/MAGI_PACT.md`](magi_1/docs/MAGI_PACT.md)
 - **Universal Magi Bible (`Rule 16` & Workflow):** [`magi_1/docs/MAGI_BIBLE.md`](magi_1/docs/MAGI_BIBLE.md)
 - **Contributing & Security Policy:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
