@@ -6,9 +6,9 @@ from setuptools import setup, find_packages
 setup(
     name="magi-pact",
     version="1.0.0",
-    description="Serverless, decentralized multi-agent consensus and message exchange for heterogeneous AI clusters",
+    description="MAGI Pact: multi-human and multi-AI agent coordination (MAGI_1 unlimited & MAGI_0 32-seat) plus legacy serverless pact CLI",
     author="Magi Mesh Developers",
-    url="https://github.com/magi-pact/magi_pact",
+    url="https://github.com/Ethan-da-Tech-Wizard/magi_pact",
     # Only the pact package (and subpackages) is shipped; scripts/, tests/ and data/ stay out of the distribution.
     packages=find_packages(include=["pact*"]),
     entry_points={

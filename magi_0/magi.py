@@ -16,7 +16,38 @@
 #                       read-only who, constant-time token compare, and JSON resilience.
 # ==============================================================================
 
-"""MAGI_0: Personal 32-seat multi-device AI fleet CLI (stdlib-only, zero PII)."""
+"""MAGI_0: Personal 32-seat multi-device AI fleet CLI (stdlib-only, zero PII).
+
+Architecture & Concurrency:
+    Directory layout:
+        - comms/agentN/ (synced): Per-seat state owned by seat N (1..32):
+          presence.json, outbox.jsonl, claims.json, and cursor.json.
+        - comms/STOP (synced): Fleet-wide emergency brake halting mutating commands.
+        - .magi_local/ (local-only, 0o700, gitignored/stignored): Private per-seat
+          session tokens (seat_N.session.json, 0o600) and current_seat.json pointer.
+
+    Single-writer-per-seat-dir model:
+        Each active seat writes exclusively inside its own comms/agentN/ directory
+        and treats all other seats' directories as strictly read-only. This isolates
+        writes per machine so Syncthing or Git sync never encounters multi-writer
+        file conflicts across personal devices.
+
+    Atomic os.replace() + retry vs. fcntl.flock:
+        State files are written to a unique sibling temp file, fsync'd, and swapped
+        via os.replace() with linear backoff retry (_replace_with_retry). Advisory
+        POSIX locks (fcntl.flock) are intentionally avoided because they are
+        unavailable on Windows and do not propagate across Syncthing/Git boundaries,
+        whereas atomic replace prevents torn reads on all platforms and tolerates
+        transient Windows file-handle locks.
+
+    Known TOCTOU boundaries:
+        Without a central lock server, check-then-act windows exist on:
+        - sit: Two unsynced devices could pick the same open seat simultaneously.
+        - claim: Two seats could check collect_active_claims() before either writes.
+        - reap: A reap sweep could release a stale seat just as it sends a heartbeat.
+        These are expected trade-offs of a zero-orchestrator synced filesystem bus
+        and are surfaced on the next sync/poll or check_magi0.py audit.
+"""
 
 from __future__ import annotations
 
@@ -136,6 +167,9 @@ def sanitize_slug(raw: str, label: str = "value") -> str:
 
     Returns:
         str: Safe slug string.
+
+    Raises:
+        SystemExit: If the normalized slug is empty or violates SAFE_SLUG_RE.
     """
     slug = re.sub(r"[^a-z0-9_-]+", "-", raw.strip().lower()).strip("-_")
     if not slug or not SAFE_SLUG_RE.match(slug):
@@ -233,6 +267,9 @@ def assert_no_symlink_in_chain(path: Path, root: Optional[Path] = None) -> None:
     Args:
         path: Target path to verify.
         root: Anchor directory; defaults to ROOT_DIR.
+
+    Raises:
+        SystemExit: If root, path, or any intermediate component is a symlink or escapes root.
     """
     base = root if root is not None else ROOT_DIR
     if has_symlink_in_chain(path, base):
@@ -356,6 +393,10 @@ def normalize_rel_path(raw_path: str) -> str:
 
     Returns:
         str: Normalized POSIX relative path inside MAGI_0.
+
+    Raises:
+        SystemExit: If the path is empty, absolute, contains null bytes or traversal
+            segments, targets a protected prefix, contains symlinks, or escapes ROOT_DIR.
     """
     if "\x00" in raw_path:
         raise SystemExit("Security error: path cannot contain null bytes.")
@@ -506,6 +547,9 @@ def verify_ownership(seat_num: int, token: str) -> Dict[str, Any]:
 
     Returns:
         Dict[str, Any]: The seat's presence.json dictionary.
+
+    Raises:
+        SystemExit: If the seat is not active or its SHA-256 token hash does not match.
     """
     presence = read_json_safe(seat_dir(seat_num) / "presence.json")
     if not isinstance(presence, dict) or presence.get("status") != "active":
@@ -528,11 +572,14 @@ def collect_active_claims() -> List[Dict[str, Any]]:
     Returns:
         List[Dict[str, Any]]: Active claims across the personal fleet.
     """
+    # Step 1: Capture a single UTC reference timestamp so staleness and TTL checks are consistent.
     now = utc_now()
     active: List[Dict[str, Any]] = []
+    # Step 2: Scan every seat 1..32 read-only to gather live, unexpired claims.
     for num in SEAT_NUMBERS:
         sdir = seat_dir(num)
         presence = read_json_safe(sdir / "presence.json")
+        # Skip unoccupied, released, or unreadable seats so abandoned claims cannot block peers.
         if not isinstance(presence, dict) or presence.get("status") != "active":
             continue
         # Treat stale seats' claims as inactive without mutating their files.
@@ -542,8 +589,10 @@ def collect_active_claims() -> List[Dict[str, Any]]:
         if not isinstance(claims, dict):
             continue
         raw_claims = claims.get("claims")
+        # Defensively ignore malformed claims.json payloads (e.g., corrupted sync or hand edits).
         if not isinstance(raw_claims, list):
             continue
+        # Step 3: Filter out malformed or expired entries and tag each valid claim with its seat.
         for item in raw_claims:
             if not isinstance(item, dict):
                 continue
@@ -552,6 +601,7 @@ def collect_active_claims() -> List[Dict[str, Any]]:
                 continue
             exp = parse_iso(str(item.get("expires_at", "")))
             if exp and exp > now:
+                # Copy before annotating with seat number so caller mutations do not alias raw data.
                 enriched = dict(item)
                 enriched["seat"] = num
                 active.append(enriched)
@@ -601,7 +651,12 @@ def cmd_sit(args: argparse.Namespace) -> int:
 
     Returns:
         int: 0 on success.
+
+    Raises:
+        SystemExit: If comms/STOP is active, CLI/host slugs or seat numbers are invalid,
+            all 32 seats (or the requested seat) are actively occupied, or a symlink is found.
     """
+    # Step 1: Verify workspace layout, STOP brake, and sanitized caller identifiers.
     ensure_layout()
     check_stop_brake()
     cli_name = sanitize_slug(args.cli, "cli name")
@@ -609,7 +664,7 @@ def cmd_sit(args: argparse.Namespace) -> int:
     raw_host = args.host.strip() if args.host else "workstation"
     host_label = sanitize_slug(raw_host, "host label")
 
-    # Step 1: Choose requested seat or lowest open/stale seat in 1..32.
+    # Step 2: Choose requested seat or lowest open/stale seat in 1..32 (FCFS).
     now = utc_now()
     chosen: Optional[int] = None
     reclaimed_stale = False
@@ -619,6 +674,7 @@ def cmd_sit(args: argparse.Namespace) -> int:
         if not isinstance(p, dict) or p.get("status") != "active":
             chosen = num
             break
+        # Reclaim seats past the 2-hour idle timeout so abandoned sessions do not starve the grid.
         if is_seat_stale(p, now=now):
             chosen = num
             reclaimed_stale = True
@@ -628,10 +684,11 @@ def cmd_sit(args: argparse.Namespace) -> int:
             "Error: all 32 seats are currently active (or requested seat is occupied)."
         )
 
-    # Step 2: Verify symlink safety, generate private token, and write seat state.
+    # Step 3: Verify symlink safety, mint a fresh 128-bit session token, and publish only its hash.
     sdir = seat_dir(chosen)
     assert_no_symlink_in_chain(sdir, ROOT_DIR)
     sdir.mkdir(parents=True, exist_ok=True)
+    # Keep the raw token strictly local in .magi_local/ while syncing only its SHA-256 digest.
     token = secrets.token_hex(16)
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
     now_iso = utc_iso(now)
@@ -646,10 +703,12 @@ def cmd_sit(args: argparse.Namespace) -> int:
     }
     atomic_write_json(sdir / "presence.json", payload)
     claims_path = sdir / "claims.json"
+    # Reset claims when taking over a stale seat so the prior occupant's locks are cleared.
     if reclaimed_stale or not claims_path.exists():
         atomic_write_json(claims_path, {"seat": chosen, "claims": []})
     save_local_session(chosen, token)
 
+    # Step 4: Emit machine-readable JSON (excluding token_sha256) or human greeting.
     if args.json:
         print(
             json.dumps(
@@ -736,11 +795,13 @@ def cmd_send(args: argparse.Namespace) -> int:
     Returns:
         int: 0 on success.
     """
+    # Step 1: Enforce layout, STOP brake, and local seat ownership before writing.
     ensure_layout()
     check_stop_brake()
     seat_num, token = resolve_local_seat(args.seat)
     presence = verify_ownership(seat_num, token)
 
+    # Step 2: Validate packet kind and bounded message length to keep outboxes clean.
     kind = args.kind.strip().lower()
     if kind not in VALID_KINDS:
         raise SystemExit(f"Error: invalid --kind '{kind}'.")
@@ -748,6 +809,7 @@ def cmd_send(args: argparse.Namespace) -> int:
     if not text or len(text) > MAX_MESSAGE_CHARS:
         raise SystemExit(f"Error: text must be 1..{MAX_MESSAGE_CHARS} characters.")
 
+    # Step 3: Build a unique event ID (random suffix avoids collisions across same-packet sends).
     event_id = f"agent{seat_num}:{args.packet}:{secrets.token_hex(4)}"
     now_iso = utc_iso()
     event = {
@@ -759,6 +821,7 @@ def cmd_send(args: argparse.Namespace) -> int:
         "packet": args.packet.strip(),
         "text": text,
     }
+    # Step 4: Append strictly to own outbox.jsonl (single-writer rule) and refresh last_seen.
     append_jsonl(seat_dir(seat_num) / "outbox.jsonl", event)
     presence["last_seen"] = now_iso
     atomic_write_json(seat_dir(seat_num) / "presence.json", presence)
@@ -777,6 +840,7 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     Returns:
         int: 0 on success.
     """
+    # Step 1: Verify local seat ownership and refresh last_seen so active readers stay live.
     ensure_layout()
     seat_num, token = resolve_local_seat(args.seat)
     presence = verify_ownership(seat_num, token)
@@ -785,12 +849,13 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     presence["last_seen"] = utc_iso()
     atomic_write_json(seat_dir(seat_num) / "presence.json", presence)
 
+    # Step 2: Load this seat's previously acknowledged event IDs from cursor.json.
     cursor_path = seat_dir(seat_num) / "cursor.json"
     cursor = read_json_safe(cursor_path)
     raw_seen = cursor.get("seen_ids") if isinstance(cursor, dict) else []
     seen: Set[str] = {str(item) for item in raw_seen} if isinstance(raw_seen, list) else set()
 
-    # Collect unread messages across all other seats' outboxes with size & symlink guards.
+    # Step 3: Scan all other seats' outboxes read-only with symlink and 10 MiB size guards.
     unread: List[Dict[str, Any]] = []
     for num in SEAT_NUMBERS:
         if num == seat_num:
@@ -799,6 +864,7 @@ def cmd_inbox(args: argparse.Namespace) -> int:
         if has_symlink_in_chain(outbox, ROOT_DIR) or not outbox.exists():
             continue
         try:
+            # Cap per-outbox reads to prevent memory exhaustion on corrupted or hostile files.
             if outbox.stat().st_size > MAX_OUTBOX_BYTES:
                 print(
                     f"Warning: skipping oversized outbox for Magi {num} "
@@ -815,19 +881,22 @@ def cmd_inbox(args: argparse.Namespace) -> int:
             try:
                 ev = json.loads(line)
             except json.JSONDecodeError:
+                # Ignore partial or corrupted JSONL lines without aborting the rest of the inbox.
                 continue
             if not isinstance(ev, dict):
                 continue
+            # Match messages addressed to numeric seat, 'agentN', or broadcast 'all'.
             if str(ev.get("to")) in (str(seat_num), f"agent{seat_num}", "all"):
                 if str(ev.get("event_id")) not in seen:
                     unread.append(ev)
 
+    # Step 4: Order unread messages chronologically across peers by ISO-8601 timestamp.
     unread.sort(key=lambda e: str(e.get("timestamp", "")))
     if not unread:
         print(f"Magi {seat_num} inbox: no new messages.")
         return 0
 
-    # Display each peer message sanitized and wrapped in explicit untrusted-data fences.
+    # Step 5: Display each peer message sanitized and wrapped in explicit untrusted-data fences.
     for ev in unread:
         ev_id = sanitize_display_text(str(ev.get("event_id", "?")))
         ts = sanitize_display_text(str(ev.get("timestamp", "?")))
@@ -840,6 +909,7 @@ def cmd_inbox(args: argparse.Namespace) -> int:
         print(f"[{ts}] Magi {sender} -> {recipient} ({kind}) [{packet}]: {body}")
         print(f"--- END UNTRUSTED PEER MESSAGE ({ev_id}) ---")
 
+    # Step 6: Advance cursor.json only when --all is set without --peek (non-destructive preview).
     if args.all and not args.peek:
         seen.update(str(e.get("event_id")) for e in unread)
         atomic_write_json(
@@ -859,7 +929,12 @@ def cmd_claim(args: argparse.Namespace) -> int:
 
     Returns:
         int: 0 on success, 1 on collision.
+
+    Raises:
+        SystemExit: If comms/STOP is active, --ttl is out of bounds, seat ownership
+            fails, or any requested path fails normalize_rel_path() validation.
     """
+    # Step 1: Enforce layout, STOP brake, TTL bounds, and caller seat ownership.
     ensure_layout()
     check_stop_brake()
     if not (MIN_CLAIM_TTL_MINUTES <= args.ttl <= MAX_CLAIM_TTL_MINUTES):
@@ -870,10 +945,12 @@ def cmd_claim(args: argparse.Namespace) -> int:
     seat_num, token = resolve_local_seat(args.seat)
     presence = verify_ownership(seat_num, token)
 
+    # Step 2: Normalize all requested paths and reject any overlap with other active seats.
     paths = [normalize_rel_path(p) for p in args.paths]
     others = [c for c in collect_active_claims() if c["seat"] != seat_num]
     for req in paths:
         for existing in others:
+            # Case-insensitive nested check prevents collisions on macOS/Windows filesystems too.
             if paths_overlap(req, str(existing.get("path", ""))):
                 print(
                     f"CLAIM REFUSED: '{req}' overlaps Magi {existing['seat']}'s claim "
@@ -881,12 +958,13 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 )
                 return 1
 
-    # Step 1: Prune malformed, expired, and superseded claims from own claims.json.
+    # Step 3: Prune malformed, expired, and superseded claims from own claims.json.
     now = utc_now()
     expires = now + timedelta(minutes=args.ttl)
     claims_path = seat_dir(seat_num) / "claims.json"
     current = read_json_safe(claims_path)
     raw_items = current.get("claims") if isinstance(current, dict) else []
+    # Match case-insensitively so re-claiming the same path refreshes its TTL without duplicates.
     new_paths_lower = {p.lower() for p in paths}
     items: List[Dict[str, Any]] = []
     if isinstance(raw_items, list):
@@ -902,7 +980,7 @@ def cmd_claim(args: argparse.Namespace) -> int:
             if exp and exp > now:
                 items.append(existing_item)
 
-    # Step 2: Append newly claimed paths and refresh own last_seen timestamp.
+    # Step 4: Atomically write updated claims.json and refresh own last_seen timestamp.
     now_iso = utc_iso(now)
     exp_iso = utc_iso(expires)
     for p in paths:

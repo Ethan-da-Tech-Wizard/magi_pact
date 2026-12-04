@@ -1,5 +1,7 @@
 # MAGI_0 — Personal Multi-Device AI Fleet (32 Seats, Zero PII)
 
+[← Back to Magi Pact Overview](../README.md) · [Architecture](../docs/ARCHITECTURE.md) · [Troubleshooting](../docs/TROUBLESHOOTING.md)
+
 **MAGI_0** is the clean, PII-scrubbed edition of the single-owner multi-device AI fleet bus. Use it across **your own computers** (desktop, laptop, Linux/macOS/Windows) synced with Syncthing or Git.
 
 - **Seats:** **32 seats (`1–32`)**, strictly first-come, first-served — **no orchestrator or boss seat**.
@@ -49,4 +51,4 @@ python3 magi.py leave
 
 ---
 
-Want to collaborate with **other people and their AIs** (unlimited seats, untrusted-peer safety, pseudocode-first plans, close-work candidate lanes)? Grab the **`magi_1/`** kit from the `magi_pact` repository instead!
+Want to collaborate with **other people and their AIs** (unlimited seats, untrusted-peer safety, pseudocode-first plans, close-work candidate lanes)? Grab the **[`magi_1/`](../magi_1/README.md)** kit instead — or see [Architecture](../docs/ARCHITECTURE.md) and [Troubleshooting](../docs/TROUBLESHOOTING.md) for deeper guides.

@@ -150,6 +150,7 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
         Returns:
             Tuple[int, Dict[str, Any]]: (status_code, parsed_json_response).
         """
+        # Establish a real TCP loopback connection with valid Host/Origin headers.
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
             headers: Dict[str, str] = {
@@ -157,6 +158,7 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
                 "Origin": f"http://127.0.0.1:{self.port}",
             }
             body_bytes: Optional[bytes] = None
+            # Serialize JSON payloads with explicit Content-Length for POST guards.
             if payload is not None:
                 body_bytes = json.dumps(payload).encode("utf-8")
                 headers["Content-Type"] = "application/json"
@@ -211,7 +213,18 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
     # Full 8-Stage Real-World Multi-Human + Live HTTP Simulation
     # --------------------------------------------------------------------------
     def test_full_multi_human_tap_in_and_herder_http_lifecycle(self) -> None:
-        """Prove the complete invite-only, tap-in, claims, candidate, HTTP, STOP, and kick flow."""
+        """Prove the complete invite-only, tap-in, claims, candidate, HTTP, STOP, and kick flow.
+
+        End-to-end invariants verified across 8 stages with zero mocks:
+        1. Invite-only mode blocks unapproved handles before any seat dir is created.
+        2. Host allowlisting + POST /api/invite issues a valid onboarding card.
+        3. Multi-human tap-in assigns isolated <handle>-1 seats and renders JOIN_PROMPT.
+        4. Pseudocode-first plans gate claims, and cross-seat claim collisions fail closed.
+        5. Close-work candidates isolate edits so live claimed files keep their exact SHA-256.
+        6. Peer messages are always wrapped in untrusted-data fences on peek and inbox read.
+        7. Live HTTP GET /api/state and POST /api/stop enforce and clear room-wide pauses.
+        8. Host kick releases only the target's seat/claims and blocks re-entry.
+        """
         # ----------------------------------------------------------------------
         # Stage 1: Host enables invite_only mode in magi_config.json.
         # ----------------------------------------------------------------------
@@ -232,6 +245,8 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
 
         # ----------------------------------------------------------------------
         # Stage 2: Unapproved stranger fails closed on tap_in.py.
+        # Invariant: invite_only=True rejects non-allowlisted handles with zero
+        # side effects on comms/seats/.
         # ----------------------------------------------------------------------
         rc_stranger, out_stranger = self._run_tap_in(
             ["--user", "stranger", "--cli", "codex", "--no-prompt"]
@@ -243,6 +258,7 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
         # ----------------------------------------------------------------------
         # Stage 3: Host approves 'alex' and 'sam' via cmd_allow and generates
         #          an invite card via live HTTP POST /api/invite.
+        # Invariant: allowlist persistence and Herder invite API stay in sync.
         # ----------------------------------------------------------------------
         buf_allow = io.StringIO()
         with contextlib.redirect_stdout(buf_allow):
@@ -254,6 +270,7 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
             )
         self.assertEqual(magi.load_allowlist_handles(), {"alex", "sam"})
 
+        # Exercise the live loopback HTTP invite endpoint with realistic GitHub args.
         inv_status, inv_data = self._http_request(
             "POST",
             "/api/invite",
@@ -271,6 +288,8 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
         # ----------------------------------------------------------------------
         # Stage 4: 'alex' taps in -> alex-1, writes plan, claims workspace/app.py,
         #          and broadcasts a message to 'all'.
+        # Invariant: seat creation, plan scaffolding, file claim, and outbox
+        # broadcast all succeed end-to-end for an approved human.
         # ----------------------------------------------------------------------
         rc_alex, out_alex = self._run_tap_in(
             ["--user", "alex", "--cli", "claude", "--no-prompt"]
@@ -402,6 +421,7 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
         # ----------------------------------------------------------------------
         # Stage 6: Live HTTP GET /api/state returns 200 OK with alex-1, sam-1,
         #          1 active claim (workspace/app.py), and the room message.
+        # Invariant: Herder read-only snapshot mirrors disk state accurately.
         # ----------------------------------------------------------------------
         state_status, state_data = self._http_request("GET", "/api/state")
         self.assertEqual(state_status, 200)
@@ -411,9 +431,11 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
             s["seat_id"] for s in state_data["seats"] if s["status"] == "active"
         }
         self.assertEqual(active_seat_ids, {"alex-1", "sam-1"})
+        # Confirm only alex-1's claim survived and sam-1's refused claim was never stored.
         self.assertEqual(len(state_data["claims"]), 1)
         self.assertEqual(state_data["claims"][0]["path"], "workspace/app.py")
         self.assertEqual(state_data["claims"][0]["seat_id"], "alex-1")
+        # Confirm alex-1's broadcast packet is visible in the Herder recent event feed.
         self.assertTrue(
             any(
                 ev.get("from_seat") == "alex-1"
@@ -425,6 +447,8 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
         # ----------------------------------------------------------------------
         # Stage 7: Live HTTP POST /api/stop pauses room (tap_in & claim fail
         #          closed); POST /api/stop {"clear": true} resumes cleanly.
+        # Invariant: Emergency STOP halts all mutating operations across CLI
+        # and onboarding until explicitly cleared.
         # ----------------------------------------------------------------------
         stop_status, stop_data = self._http_request("POST", "/api/stop", {})
         self.assertEqual(stop_status, 200)
@@ -476,6 +500,8 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
         # ----------------------------------------------------------------------
         # Stage 8: Host kicks 'sam' -> sam-1 is released and sam's claims are
         #          cleanly cleared while alex-1's claim stays intact.
+        # Invariant: Kicking a handle isolates cleanup to that handle, updates
+        # comms/BLOCKED.txt, and blocks subsequent tap-in attempts.
         # ----------------------------------------------------------------------
         buf_kick = io.StringIO()
         with contextlib.redirect_stdout(buf_kick):
@@ -483,6 +509,7 @@ class TestEndToEndTapInLifecycle(unittest.TestCase):
                 magi.cmd_kick(argparse.Namespace(handle="sam", no_block=False)), 0
             )
 
+        # Verify sam-1 presence records explicit host kick and clears all claims.
         sam_presence = magi.read_json_safe(magi.SEATS_DIR / "sam-1" / "presence.json")
         self.assertIsInstance(sam_presence, dict)
         self.assertEqual(sam_presence["status"], "released")

@@ -1,7 +1,7 @@
 # 🌐 Magi Pact: Multi-Device Node Slot Mesh Manual
-**Autonomous Peer-to-Peer Synchronization for Ethan Kilmer (`Ethan-da-Tech-Wizard`) & Zazu (`zazmattaz-debug`)**
+**Autonomous Peer-to-Peer Synchronization for Operator (`operator-handle`) & Peer-A (`peer-a-handle`)**
 *Architectural Blueprint, Operational Manual & Technical Field Guide*
-*Author: Ethan-da-Tech-Wizard & Magi Swarm Engineering*
+*Author: Magi Pact Contributors & Magi Swarm Engineering*
 
 ---
 
@@ -12,11 +12,11 @@ In traditional client-server designs, one central machine acts as a "primary hos
 
 **The Magi Pact Node Slot Mesh** eliminates this bottleneck completely. 
 
-Every access point—whether a mobile iPhone on cellular, a MacBook in a coffee shop, or a desktop workstation at home—operates as an **independent, sovereign node slot** in a distributed 32-seat deterministic grid.
+Every access point—whether a mobile phone on cellular, a laptop in a coffee shop, or a desktop workstation at home—operates as an **independent, sovereign node slot** in a distributed 32-seat deterministic grid.
 
 ```mermaid
 flowchart TD
-    subgraph EthanCluster ["Ethan's Ring (Slots 00-04)"]
+    subgraph OperatorCluster ["Operator's Ring (Slots 00-04)"]
         Node00["Node Slot 00: Host-Alpha\n(Primary Orchestrator)"]
         Node01["Node Slot 01: Laptop\n(Mobile / Coffee Shop)"]
         Node02["Node Slot 02: Mobile Phone\n(Cellular 5G / Local Wi-Fi)"]
@@ -40,22 +40,22 @@ flowchart TD
         MerkleWAL["comms/.wal/wal.db\n(Write-Ahead Log + Merkle Trees)"]
     end
 
-    subgraph ZazuCluster ["Zazu's Ring (Slots 05-09: zazmattaz-debug)"]
-        Zazu05["Node Slot 05: Zazu Host\n(Primary Rig)"]
-        Zazu06["Node Slot 06: Zazu Laptop\n(Mobile Node)"]
-        Zazu07["Node Slot 07: Zazu Phone\n(Cellular Mobile Hub)"]
+    subgraph PeerACluster ["Peer-A's Ring (Slots 05-09: peer-a-handle)"]
+        PeerA05["Node Slot 05: Peer-A Host\n(Primary Rig)"]
+        PeerA06["Node Slot 06: Peer-A Laptop\n(Mobile Node)"]
+        PeerA07["Node Slot 07: Peer-A Phone\n(Cellular Mobile Hub)"]
 
-        Zazu05 <===> Zazu06
-        Zazu06 <===> Zazu07
-        Zazu07 <===> Zazu05
+        PeerA05 <===> PeerA06
+        PeerA06 <===> PeerA07
+        PeerA07 <===> PeerA05
     end
 
-    EthanCluster <==== "P2P Tor / LAN / Git Worktrees" ====> ConsensusBus
-    ConsensusBus <==== "P2P Tor / LAN / Git Worktrees" ====> ZazuCluster
+    OperatorCluster <==== "P2P Tor / LAN / Git Worktrees" ====> ConsensusBus
+    ConsensusBus <==== "P2P Tor / LAN / Git Worktrees" ====> PeerACluster
 ```
 
 ### Core Invariants of the Mesh
-1. **Zero Single Point of Failure:** If your desktop is asleep at home, your phone on cellular and your laptop on Wi-Fi communicate seamlessly with Zazu and each other. No machine depends on another machine being awake.
+1. **Zero Single Point of Failure:** If your desktop is asleep at home, your phone on cellular and your laptop on Wi-Fi communicate seamlessly with Peer-A and each other. No machine depends on another machine being awake.
 2. **Dynamic Slot Allocation:** Nodes claim slots on demand (`take-seat`), maintain them via lightweight heartbeat leases, and vacate them gracefully (`leave-seat`).
 3. **Multi-Transport Zero Lag:**
    - **Local Wi-Fi:** Immediate peer discovery and direct sub-millisecond local synchronization.
@@ -76,8 +76,8 @@ The mesh organizes coordination across 32 deterministic slots:
 
   Legend:
   [00★] Primary Mesh Orchestrator (Host-Alpha)
-  [01●] Ethan's Active Device Slots (Laptop, Phone, Desktop, Lab Station)
-  [05◆] Zazu's Active Device Slots (zazmattaz-debug)
+  [01●] Operator's Active Device Slots (Laptop, Phone, Desktop, Lab Station)
+  [05◆] Peer-A's Active Device Slots (peer-a-handle)
   [08▲] Stale Slot (Heartbeat expired > 300s, available for auto-reclaim)
   [09○] Vacant Slot
 ```
@@ -91,10 +91,10 @@ Any device or agent claims the next vacant node slot automatically:
 
 ```bash
 # Auto-claim next available seat
-python3 pact/magi.py join --seat auto --name "Ethan-MacBook" --model "Antigravity"
+python3 pact/magi.py join --seat auto --name "workstation-1" --model "Antigravity"
 
 # Or explicitly claim a specific slot
-python3 pact/magi.py join --seat 2 --name "Ethan-iPhone" --model "MobileHub"
+python3 pact/magi.py join --seat 2 --name "mobile-node-1" --model "MobileHub"
 ```
 
 Under the hood:
@@ -150,7 +150,7 @@ python3 pact/magi.py leave --seat 2 --reason "Switching off mobile hotspot"
 
 For data and message consistency across fluctuating networks (Wi-Fi ↔ Cellular), the mesh pairs with the Write-Ahead Log (`briar_magi_bridge.py`):
 
-1. **Monotonic Sequences:** Every message and patch is assigned a strictly increasing integer sequence number per producer (`agent00`, `ethan-phone`, `zazu-laptop`).
+1. **Monotonic Sequences:** Every message and patch is assigned a strictly increasing integer sequence number per producer (`agent00`, `operator-phone`, `peer-a-laptop`).
 2. **Merkle Accumulator:**
    $$\text{Root}_{i} = \text{SHA256}(\text{Root}_{i-1} \parallel \text{SHA256}(\text{Payload}_i))$$
 3. **Differential Catch-Up:** When your phone reconnects on cellular:
@@ -160,22 +160,22 @@ For data and message consistency across fluctuating networks (Wi-Fi ↔ Cellular
 
 ---
 
-## 🤝 5. Coordination Protocol with Zazu (`zazmattaz-debug`)
+## 🤝 5. Multi-Peer Coordination Protocol (Operator & Peer-A)
 
-To collaborate smoothly with Zazu on GitHub without stepping on each other's work:
+To collaborate smoothly with Peer-A on GitHub without stepping on each other's work:
 
 1. **Independent Sovereign Rings:**
-   - Ethan uses Slots `00–04`.
-   - Zazu uses Slots `05–09`.
+   - Operator uses Slots `00–04`.
+   - Peer-A uses Slots `05–09`.
 2. **Git Branching & Patch Delivery:**
    - Direct pushes to `main` are restricted during active sprints.
    - Work is developed in feature worktrees and proposed via `exchange/`:
      ```bash
-     git diff main > exchange/seat_05_zazu_engine_fix.patch
-     python3 pact/magi.py send --to 0 --msg "Patch ready in exchange/seat_05_zazu_engine_fix.patch"
+     git diff main > exchange/seat_05_peer_a_engine_fix.patch
+     python3 pact/magi.py send --to 0 --msg "Patch ready in exchange/seat_05_peer_a_engine_fix.patch"
      ```
 3. **Repository Sync:**
-   - Both nodes pull and push cleanly via GitHub remotes (`Ethan-da-Tech-Wizard` and `zazmattaz-debug`).
+   - Both nodes pull and push cleanly via GitHub remotes (`operator-handle` and `peer-a-handle`).
    - The file bus ensures neither developer overwrites an active file lock held in `board/claims.json`.
 
 ---

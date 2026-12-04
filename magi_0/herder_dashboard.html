@@ -1,4 +1,16 @@
 <!DOCTYPE html>
+<!--
+  MAGI_0 Herder Dashboard — 32-Seat Fleet Monitor
+  ===============================================
+  Architecture:
+  - Single self-contained HTML/CSS/JS file served by `herder_gui.py` on
+    loopback. Zero external dependencies.
+  - Per-session CSRF protection: server injects a session token into
+    `<meta name="herder-token" content="__HERDER_CSRF_TOKEN__" />`, which is
+    automatically attached via `X-Herder-Token` on POST mutations.
+  - Polls `GET /api/state` every 2s to render the 32-seat grid and fleet
+    Emergency STOP / 2-hour idle reap controls.
+-->
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -52,6 +64,12 @@
   </header>
   <section id="seatGrid" class="grid" aria-live="polite"></section>
   <script>
+    /**
+     * CSRF Fetch Wrapper:
+     * Reads the server-injected per-session token from <meta name="herder-token">
+     * and attaches it as `X-Herder-Token` on all POST requests (skipping any
+     * unreplaced "__" template placeholder).
+     */
     const _HERDER_CSRF = (document.querySelector('meta[name="herder-token"]') || {}).content || "";
     const _origFetch = window.fetch.bind(window);
     window.fetch = function(url, opts) {
@@ -61,8 +79,17 @@
       }
       return _origFetch(url, cfg);
     };
+
+    // Tracks whether the fleet-wide Emergency STOP latch is currently active.
     let stopActive = false;
+
+    /** Escapes dynamic strings before HTML interpolation to prevent XSS. */
     function esc(v) { return String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+    /**
+     * Polls `GET /api/state` (bypassing cache) and re-renders the STOP button
+     * and all 32 seat cards (active, <=15m idle warning, or open).
+     */
     async function refresh() {
       const res = await fetch("/api/state", { cache: "no-store" });
       const data = await res.json();
@@ -81,11 +108,17 @@
         return `<article class="card ${cls}"><div class="top"><strong>Magi ${s.seat}</strong><span class="badge ${cls}">${label}</span></div><div class="meta">${detail}</div></article>`;
       }).join("");
     }
+
+    /** Reaps seats idle beyond the 2-hour inactivity law (`POST /api/reap`). */
     async function triggerReap() { await fetch("/api/reap", { method: "POST" }); await refresh(); }
+
+    /** Toggles the fleet-wide Emergency STOP latch (`POST /api/stop`). */
     async function toggleStop() {
       await fetch("/api/stop", { method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({ clear: stopActive }) });
       await refresh();
     }
+
+    // Initial load and 2-second polling loop.
     refresh();
     setInterval(refresh, 2000);
   </script>

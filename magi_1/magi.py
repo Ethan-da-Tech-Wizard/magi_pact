@@ -18,7 +18,36 @@
 #                       conflict freedom, bounds checks, and cross-platform I/O.
 # ==============================================================================
 
-"""MAGI_1: Conflict-free multi-human AI collaboration CLI (stdlib-only)."""
+"""MAGI_1: Conflict-free multi-human AI collaboration CLI (stdlib-only).
+
+Architecture & Concurrency
+--------------------------
+- **Multi-Human Seat Layout (`comms/seats/<handle>-<N>/`)**: Every human can
+  run unlimited parallel AI seats without collisions. Each seat owns its own
+  directory containing `presence.json`, `claims.json`, `outbox.jsonl`, and
+  `cursor.json`. Read paths (`who`, `claims`, `inbox`, `room`) aggregate across
+  all seat directories without ever mutating peer files.
+- **Single-Writer-Per-Seat-Dir + `os.replace` vs `fcntl.flock`**: Rather than
+  relying on POSIX-only `fcntl.flock` (which breaks on Windows and fails across
+  Syncthing/Git network boundaries), MAGI_1 enforces a strict single-writer
+  invariant per seat directory backed by private local tokens in `.magi_local/`.
+  All JSON/text mutations write to a unique sibling temp file, call `fsync`,
+  and swap atomically via `os.replace()` (with brief retry for Windows locks).
+- **Zero-Overwrite Close-Work Lane (`candidates/<seat>/<chunk>/`)**: When two
+  agents need to modify the same file, `claim` fails closed on the second seat
+  and directs it to `candidate`, which copies the live file into an isolated
+  per-seat candidate directory alongside a `BASE_SHA256.json` drift manifest.
+- **Pseudocode-First Contract (`plans/<chunk>.md`)**: `claim` enforces that a
+  structured plan (goal, exact file list, interface contract, pseudocode, and
+  acceptance check) exists in `plans/` before any code file is claimed.
+- **Known TOCTOU Boundaries**: Because coordination is file-based and works
+  across offline Git/Syncthing peers, two bounded TOCTOU windows exist:
+  (1) local check-then-write between `assert_no_symlink_in_chain()` /
+  `collect_active_claims()` and the subsequent atomic replace, and (2) offline
+  split-brain claims where two peers claim the same file before syncing. Both
+  are detected deterministically post-sync by `magi.py doctor` and
+  `check_magi1.py`.
+"""
 
 from __future__ import annotations
 
@@ -309,11 +338,16 @@ def load_config() -> Dict[str, Any]:
     loaded = read_json_safe(CONFIG_FILE)
     if isinstance(loaded, dict):
         defaults.update(loaded)
-        # Keep work_mode and collaboration_mode synchronized when only one is set.
+        # Why dual keys exist: older rooms and early Herder GUI payloads stored
+        # only `collaboration_mode` (or only `work_mode`) alongside `max_humans`.
+        # Keeping both keys synchronized in-memory preserves backward compatibility
+        # without requiring a manual migration or mutating magi_config.json on read.
         if "work_mode" in loaded and "collaboration_mode" not in loaded:
             norm_wm = str(loaded.get("work_mode", "") or "").strip().lower()
             if norm_wm in VALID_WORK_MODES:
                 defaults["collaboration_mode"] = norm_wm
+                # Only synthesize max_humans if the config omitted it, so an
+                # explicit group-mode cap set by the host is never overwritten.
                 if "max_humans" not in loaded:
                     defaults["max_humans"] = WORK_MODE_HUMAN_LIMITS[norm_wm]
         elif "collaboration_mode" in loaded and "work_mode" not in loaded:
@@ -631,11 +665,15 @@ def set_collaboration_mode(mode: str, max_humans: Optional[int] = None) -> Dict[
     cap = WORK_MODE_HUMAN_LIMITS[clean_mode] if max_humans is None else int(max_humans)
     if cap < 0:
         raise SystemExit("Error: --max-humans must be >= 0 (0 means unlimited).")
+    # Why solo/pair override max_humans: custom --max-humans caps only make sense
+    # in 'group' mode; clamping solo=1 and pair=2 prevents contradictory configs
+    # like work_mode="solo" with max_humans=5 that would confuse cmd_sit() and UI.
     if clean_mode == "solo":
         cap = 1
     elif clean_mode == "pair":
         cap = 2
-    # Step 3: Persist updated config atomically with synchronized mode keys.
+    # Step 3: Persist updated config atomically with both work_mode and legacy
+    # collaboration_mode keys in lockstep so older and newer readers agree.
     cfg = load_config()
     cfg["work_mode"] = clean_mode
     cfg["collaboration_mode"] = clean_mode
@@ -1188,6 +1226,7 @@ def cmd_who(args: argparse.Namespace) -> int:
     Returns:
         int: Process exit code (0 on success).
     """
+    # Step 1: Ensure layout and load room idle timeout, seats, and blocklist.
     ensure_layout()
     config = load_config()
     idle_limit = int(config.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES))
@@ -1196,6 +1235,7 @@ def cmd_who(args: argparse.Namespace) -> int:
     if not seats:
         print("No seats registered yet. Run 'python3 magi.py sit --user <handle>' to join.")
         return 0
+    # Step 2: Handle machine-readable JSON output (stripping private token_sha256).
     if args.json:
         cleaned = []
         for seat_id, p in seats:
@@ -1205,6 +1245,7 @@ def cmd_who(args: argparse.Namespace) -> int:
             cleaned.append(entry)
         print(json.dumps(cleaned, indent=2))
         return 0
+    # Step 3: Render human-readable seat table with dynamic staleness and block tags.
     for seat_id, p in seats:
         raw_status = str(p.get("status", "unknown"))
         stale = is_seat_stale(p, idle_limit)
@@ -1217,7 +1258,7 @@ def cmd_who(args: argparse.Namespace) -> int:
             or seat_id.lower() in blocked
         )
         tag = " [BLOCKED]" if is_blocked else ""
-        # Sanitize all peer-authored fields before printing to terminal.
+        # Step 4: Sanitize all peer-authored fields before printing to terminal.
         safe_seat = sanitize_display_text(seat_id)
         safe_status = sanitize_display_text(status_label)
         safe_cli = sanitize_display_text(p.get("cli", "?"))
@@ -1496,16 +1537,19 @@ def cmd_plan(args: argparse.Namespace) -> int:
     Returns:
         int: Process exit code (0 on success).
     """
+    # Step 1: Verify room layout, STOP brake, and local seat ownership.
     ensure_layout()
     check_stop_brake()
     seat_id, token = resolve_local_seat(args.seat)
     presence = verify_seat_ownership(seat_id, token)
 
+    # Step 2: Validate chunk slug and normalize every declared target file path.
     chunk_id = sanitize_slug(args.chunk_id, "chunk id")
     file_list = [normalize_rel_path(f.strip()) for f in args.files.split(",") if f.strip()]
     if not file_list:
         raise SystemExit("Error: --files must list at least one relative file path.")
 
+    # Step 3: Guard against symlink traversal and accidental overwrite of peer plans.
     plan_path = PLANS_DIR / f"{chunk_id}.md"
     assert_no_symlink_in_chain(plan_path, ROOT_DIR)
     if plan_path.exists() and not args.overwrite:
@@ -1514,6 +1558,7 @@ def cmd_plan(args: argparse.Namespace) -> int:
             "Pick a unique chunk id or pass --overwrite if you own it."
         )
 
+    # Step 4: Render the canonical 5-section pseudocode-first plan template.
     files_md = "\n".join(f"- `{item}`" for item in file_list)
     contract_text = args.contract or "Define function signatures, inputs, outputs, and error cases here."
     content = (
@@ -1537,8 +1582,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         f"- Command: `python3 -m unittest` + `python3 check_magi1.py`\n"
         f"- Expected result: All tests pass, Rule 16 >= 25% comments, 0 claim collisions.\n"
     )
+    # Step 5: Persist plan atomically, refresh seat heartbeat, and print next step.
     atomic_write_text(plan_path, content, root=ROOT_DIR)
-    # Refresh own seat heartbeat after authoring a plan.
     touch_seat_heartbeat(seat_id, presence)
     print(f"Created pseudocode plan: plans/{chunk_id}.md")
     print("Next: fill in Section 4 pseudocode, then claim files with:")
@@ -1803,12 +1848,12 @@ def cmd_sync(args: argparse.Namespace) -> int:
     Returns:
         int: Process exit code (0 on success).
     """
+    # Step 1: Verify room layout, STOP brake, local seat ownership, and Git repo.
     ensure_layout()
     check_stop_brake()
     seat_id, token = resolve_local_seat(args.seat)
     verify_seat_ownership(seat_id, token)
 
-    # Step 1: Verify we are inside a Git repository.
     if not (ROOT_DIR / ".git").exists() and not (ROOT_DIR.parent / ".git").exists():
         raise SystemExit(
             "Error: not a Git repository. Use Syncthing or run 'git init' + add a remote first."
@@ -1816,6 +1861,10 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
     try:
         # Step 2: Pull latest peer seat updates safely with rebase + autostash.
+        # Why --rebase --autostash: peers frequently have uncommitted edits in
+        # their own seat dir or claimed workspace files; --autostash preserves
+        # dirty worktrees across the pull, and --rebase keeps history linear
+        # without noisy merge commits because seats touch disjoint paths.
         pull = subprocess.run(
             ["git", "pull", "--rebase", "--autostash"],
             cwd=ROOT_DIR,
@@ -1830,6 +1879,11 @@ def cmd_sync(args: argparse.Namespace) -> int:
             raise SystemExit("Git pull failed. Resolve any conflict before syncing.")
 
         # Step 3: Stage ONLY this seat's directory, plans, candidates, and valid claims.
+        # Why plans/ is staged alongside comms/seats/<seat_id> and candidates/<seat_id>:
+        # plans/<chunk>.md files are uniquely named per chunk and required by the
+        # pseudocode-first gate so peers see interface contracts immediately upon sync,
+        # while scoping comms/ and candidates/ to <seat_id> prevents accidentally
+        # staging another peer's files or local scratch changes.
         paths_to_stage: List[str] = [f"comms/seats/{seat_id}"]
         if PLANS_DIR.exists():
             paths_to_stage.append("plans")
@@ -1855,6 +1909,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
                 if (ROOT_DIR / safe_p).exists():
                     paths_to_stage.append(safe_p)
 
+        # Step 4: Stage scoped paths and exit cleanly if nothing changed.
         subprocess.run(
             ["git", "add", "--"] + paths_to_stage,
             cwd=ROOT_DIR,
@@ -1873,6 +1928,7 @@ def cmd_sync(args: argparse.Namespace) -> int:
             print(f"Sync complete for {seat_id}: nothing new to commit.")
             return 0
 
+        # Step 5: Commit staged seat work and optionally push to the remote.
         commit_msg = args.message or f"magi_1({seat_id}): sync seat comms and claimed work"
         subprocess.run(
             ["git", "commit", "-m", commit_msg],
@@ -2073,6 +2129,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     Returns:
         int: 0 if healthy, 1 if collisions or structural issues are detected.
     """
+    # Step 1: Ensure layout, load idle timeout, and check emergency STOP state.
     ensure_layout()
     config = load_config()
     idle_limit = int(config.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES))
@@ -2080,7 +2137,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     if STOP_FILE.exists():
         issues.append("comms/STOP is currently ACTIVE.")
 
-    # Check for cross-seat claim overlaps (e.g., after an offline sync merge).
+    # Step 2: Pairwise-compare active claims across distinct seats to catch
+    # cross-seat overlaps (e.g., split-brain claims created before an offline sync).
     active = collect_active_claims()
     for idx, claim_a in enumerate(active):
         for claim_b in active[idx + 1 :]:
@@ -2096,6 +2154,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     f"vs {safe_sb} ({safe_pb})"
                 )
 
+    # Step 3: Tally non-stale active seats and report overall room health.
     seats = iter_all_seats()
     active_seats = sum(
         1

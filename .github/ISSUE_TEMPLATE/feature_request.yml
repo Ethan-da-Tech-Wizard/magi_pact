@@ -1,0 +1,40 @@
+name: Feature Request
+description: Propose an improvement to MAGI_1, MAGI_0, CLI commands, Herder GUI, or the Pact.
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: kit
+    attributes:
+      label: Target Kit / Scope
+      options:
+        - magi_1
+        - magi_0
+        - Both magi_1 & magi_0
+        - pact (docs / governance / packaging)
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow bottleneck, safety gap, or coordination problem does this solve?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Workflow / CLI / GUI Change
+      description: Describe the proposed command, GUI control, or room convention (include example usage if applicable).
+    validations:
+      required: true
+
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility & Zero-Dependency Impact
+      description: Does this preserve Python 3 standard-library-only execution, cross-platform support (Linux/macOS/Windows/Chrome OS), and conflict-free single-writer seat directories?
+      placeholder: "e.g. Pure stdlib, backwards-compatible with existing presence.json/claims.json files."
+    validations:
+      required: true

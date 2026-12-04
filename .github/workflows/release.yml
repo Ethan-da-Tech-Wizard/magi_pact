@@ -1,0 +1,92 @@
+name: MAGI Pact Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version label (defaults to github.ref_name)'
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="${INPUT_VERSION:-$REF_NAME}"
+          if [ -z "$VERSION" ]; then
+            echo "Error: could not resolve release version." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Run MAGI_1 quality, Rule 16, PII, YARA, and unit test gate
+        working-directory: magi_1
+        run: python3 check_magi1.py
+
+      - name: Run MAGI_0 quality, Rule 16, PII, and unit test gate
+        working-directory: magi_0
+        run: python3 check_magi0.py
+
+      - name: Run legacy pact/ unittest suite
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Package standalone MAGI_1 and MAGI_0 archives
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: python3 scripts/package_editions.py --version "$VERSION" --out-dir dist
+
+      - name: Upload distribution artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: magi-pact-${{ steps.version.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TITLE="MAGI Pact $VERSION (MAGI_1 & MAGI_0)"
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" \
+              dist/magi_1-*.tar.gz \
+              dist/magi_1-*.zip \
+              dist/magi_0-*.tar.gz \
+              dist/magi_0-*.zip \
+              dist/SHA256SUMS.txt \
+              --clobber
+            gh release edit "$VERSION" --title "$TITLE"
+          else
+            gh release create "$VERSION" \
+              dist/magi_1-*.tar.gz \
+              dist/magi_1-*.zip \
+              dist/magi_0-*.tar.gz \
+              dist/magi_0-*.zip \
+              dist/SHA256SUMS.txt \
+              --title "$TITLE" \
+              --generate-notes
+          fi

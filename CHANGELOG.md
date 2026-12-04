@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to **MAGI Pact** are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [2.0.0] - 2026-12-03
+
+### Added
+- **MAGI_1 (`magi_1/`)**: Standalone multi-human and multi-AI agent coordination platform supporting unlimited seats.
+- **MAGI_0 (`magi_0/`)**: Standalone, PII-scrubbed 32-seat personal fleet coordination edition.
+- **Collaboration Modes**: Added **Solo** (1 human), **Pair** (2 humans), and **Group** (3+ unlimited) collaboration modes across the MAGI_1 CLI, Herder GUI, and automated tests.
+- **Herder GUI**: Live plug-in/plug-out web monitor for MAGI_0 and MAGI_1 featuring an Invite & Access Manager (`invite_only`, allowlist, kick), plans/candidates tracking, `--open` browser auto-launch, and live HTTP E2E tests.
+- **1-Command Tap-In Wizard**: Added `tap_in.py` interactive onboarding wizard and Tap-In template for joining MAGI sessions quickly.
+- **Inactivity Force-Leave Law**: Automatic 2-hour inactivity seat reclamation for both MAGI_0 and MAGI_1.
+- **4-OS Support**: Expanded documentation and HTTPS/TLS setup polish for Linux, macOS, Windows, and Chrome OS.
+- **Open-Source Security & Governance Pack**: Added `SECURITY.md`, `CODE_OF_CONDUCT.md`, Dependabot configuration, and GitHub Actions CI workflows for **YARA**, **Bandit** SAST, **CodeQL**, and **Gitleaks** secret scanning.
+
+### Security
+- Hardened MAGI_1 and MAGI_0 Herder GUIs with default loopback **HTTPS/TLS 1.2+** (`--https`), strict HTTP security headers, and YARA scanning gates.
+- Added per-session `X-Herder-Token` **CSRF protection**, read-only mode hardening, and invite-only allowlist/kick enforcement.
+- Hardened MAGI_1 and MAGI_0 security gates, documentation, and stress tests, and scrubbed all PII across standalone distributions.
+
+## [1.0.0] - 2026-11-18
+
+### Added
+- **Legacy v1 `pact/` Package**: Serverless, decentralized 32-seat multi-agent consensus bus and message exchange with `magi` and `magi-pact` CLI entry points.
+- **Multi-Device Mesh Docs**: Added the Node Slot Mesh Manual for multi-device P2P and cellular sync alongside comprehensive architectural documentation.
+- **Tooling & Runtimes**: Included Go and Lua trajectory engines, web runtime module, dataset splitting/deduplication utilities, and verified regression test suite.
+
+### Fixed
+- Serialized herder seat, claim, and training slot read-modify-write operations with `flock` and ignored `.lock` sidecar files under `board/`.
+- Fixed `FirmwareSafetyGate` pattern matching, `compiler_harness` timeout failure receipts, `reconcile_mesh_shards` return keys, `splits.py` overlap/SHA-256 metrics, and Lua read-only proxy metamethod closures.
+- Removed tracked live coordination state, neutralized local paths, and replaced contact addresses with GitHub Issues and private vulnerability reporting.
+
+[2.0.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/compare/9a03a1e...HEAD
+[1.0.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/tag/v1.0.0

@@ -1,8 +1,8 @@
 # ==============================================================================
-# Program: splits.py
-# Programmer: Ethan-da-Tech-Wizard
-# Last Modified: November 18, 2026
-# Purpose: Dataset Splitting, Qwen3.5 ChatML Formatting, and Assistant-Only Loss
+# PROGRAM: splits.py
+# PROGRAMMER: Ethan-da-Tech-Wizard
+# LAST MODIFIED: December 4, 2026
+# PURPOSE: Dataset Splitting, Qwen3.5 ChatML Formatting, and Assistant-Only Loss
 #          Masking Engine. Partitions the consolidated golden master corpus into
 #          disjoint sft_train, dpo_train, dev, and eval_heldout splits with
 #          zero cross-split contamination and cryptographic manifest checksums.
@@ -1512,6 +1512,7 @@ class DatasetSplitter:
         """
         # Small local helpers: tallies sorted by key so the manifest is stable.
         def domain_counts(rows: List[Dict[str, Any]]) -> Dict[str, int]:
+            """Tally record frequencies by domain and return a key-sorted mapping."""
             counts: Dict[str, int] = {}
             for r in rows:
                 d = r.get("domain", "unknown")
@@ -1520,6 +1521,7 @@ class DatasetSplitter:
 
         # Per-kind row counts for the split report, sorted so the report is deterministic.
         def kind_counts(rows: List[Dict[str, Any]]) -> Dict[str, int]:
+            """Tally record frequencies by paradigm kind and return a key-sorted mapping."""
             counts: Dict[str, int] = {}
             for r in rows:
                 k = r.get("kind", "unknown")

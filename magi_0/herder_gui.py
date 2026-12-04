@@ -210,6 +210,9 @@ class HerderHandler(BaseHTTPRequestHandler):
 
         # Step 2: Emit content-type-appropriate Content-Security-Policy header.
         if is_html:
+            # 'unsafe-inline' is required for script-src/style-src because the GUI is
+            # intentionally a single self-contained herder_dashboard.html with inline
+            # CSS/JS and a server-injected __HERDER_CSRF_TOKEN__ (zero external CDNs).
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -251,14 +254,16 @@ class HerderHandler(BaseHTTPRequestHandler):
         Returns:
             Optional[int]: Validated Content-Length in bytes, or None if rejected.
         """
-        # Step 1: Reject foreign Host or Origin headers to block cross-site POSTs.
+        # Step 1: Reject foreign Host or Origin headers to block DNS rebinding and cross-site POSTs.
+        # Loopback-only binding alone does not stop a malicious web page from targeting 127.0.0.1.
         if not is_loopback_host_header(self.headers.get("Host")):
             self._send_json({"error": "forbidden host"}, status=HTTPStatus.FORBIDDEN)
             return None
         if not is_loopback_origin_header(self.headers.get("Origin")):
             self._send_json({"error": "forbidden origin"}, status=HTTPStatus.FORBIDDEN)
             return None
-        # Step 1b: Verify per-session 256-bit X-Herder-Token when enabled.
+        # Step 1b: Verify per-session 256-bit X-Herder-Token in constant time to defeat CSRF
+        # even from other loopback origins; token is injected only into no-store HTML responses.
         expected_token = getattr(self.server, "csrf_token", "")
         if expected_token:
             supplied = (self.headers.get("X-Herder-Token") or "").strip()
@@ -445,7 +450,11 @@ def create_herder_server(
     Returns:
         ThreadingHTTPServer: Bound loopback server ready for serve_forever().
     """
-    # Step 1: Bind strictly to loopback 127.0.0.1 and attach fresh CSRF token.
+    # Step 1: Bind strictly to 127.0.0.1 (never 0.0.0.0) so the dashboard is unreachable
+    # from the LAN, and mint a fresh per-process 256-bit CSRF token for POST validation.
+    # Note: create_herder_server() defaults use_https=True so programmatic callers are
+    # secure-by-default with TLS 1.2+; main() opts into loopback HTTP unless --https or
+    # --cert/--key is passed so interactive browser sessions avoid self-signed cert friction.
     server = ThreadingHTTPServer(("127.0.0.1", port), HerderHandler)
     setattr(server, "csrf_token", secrets.token_urlsafe(32) if require_token else "")
     setattr(server, "is_https", False)
@@ -487,7 +496,9 @@ def main() -> int:
     parser.add_argument("--open", action="store_true", help="Open browser after binding")
     args = parser.parse_args()
 
-    # Enable TLS 1.2+ when --https (or custom --cert/--key) is requested.
+    # CLI defaults to plain loopback HTTP (127.0.0.1) so interactive users do not hit
+    # self-signed browser warnings out of the box; pass --https (or --cert/--key) to
+    # enable TLS 1.2+, contrasting with create_herder_server()'s secure-by-default True.
     use_https = bool(args.https or (args.cert and args.key)) and not args.no_https
     server = create_herder_server(
         port=args.port,

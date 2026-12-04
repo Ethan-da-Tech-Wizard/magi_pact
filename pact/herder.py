@@ -1,8 +1,8 @@
 # ==============================================================================
-# Program: herder.py
-# Programmer: Ethan-da-Tech-Wizard
-# Last Modified: November 18, 2026
-# Purpose: Operational supervisor and lifecycle manager for Magi Pact.
+# PROGRAM: herder.py
+# PROGRAMMER: Ethan-da-Tech-Wizard
+# LAST MODIFIED: December 4, 2026
+# PURPOSE: Operational supervisor and lifecycle manager for Magi Pact.
 #          Manages 32-seat mesh roster allocations, heartbeat leases, stale seat
 #          reclamation, distributed advisory file claims, and atomic JSON
 #          message journaling without a centralized master server.
@@ -122,6 +122,7 @@ def _locked(method):
     # Takes the same lock for the whole read-modify-write so concurrent seats cannot
     # interleave (see tests/test_herder_locking.py).
     def wrapper(self, *args, **kwargs):
+        """Acquire the workspace state lock before invoking the wrapped PactHerder method."""
         with self._state_lock():
             return method(self, *args, **kwargs)
     return wrapper

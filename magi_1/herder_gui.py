@@ -216,7 +216,8 @@ def build_invite_card(
     Returns:
         str: Formatted multi-line Invite Card ready for clipboard copy.
     """
-    # Step 1: Select transport-specific onboarding instructions.
+    # Step 1: Select transport-specific onboarding instructions so peers get
+    # copy-paste setup steps matching GitHub, Syncthing, or LAN/Tailscale.
     if transport == "github":
         step_one = (
             "1. Clone the shared GitHub room:\n"
@@ -233,7 +234,8 @@ def build_invite_card(
             "   Then open a terminal inside the magi_1/ folder."
         )
 
-    # Step 2: Construct suggested sit command with Windows Python portability note.
+    # Step 2: Construct suggested sit command with Windows Python portability note
+    # (pre-filling the invited guest handle when provided by the host).
     handle_placeholder = guest if guest else "<your-handle>"
     sit_cmd = f"python3 magi.py sit --user {handle_placeholder} --cli <your-ai>"
     win_note = (
@@ -241,7 +243,7 @@ def build_invite_card(
         "is not on your PATH."
     )
 
-    # Step 3: Assemble the complete card including the full JOIN_PROMPT.md block.
+    # Step 3: Build card header with optional invited guest and host note lines.
     lines: List[str] = [
         "=" * 68,
         f"MAGI_1 ROOM INVITE CARD — {room_name}",
@@ -251,6 +253,7 @@ def build_invite_card(
         lines.append(f"Invited Guest Handle: {guest}")
     if note:
         lines.append(f"Host Note: {note}")
+    # Step 4: Append onboarding commands and embed the full JOIN_PROMPT.md block.
     lines.extend(
         [
             "",
@@ -289,7 +292,7 @@ def create_invite(
     Raises:
         ValueError: If transport, target, or guest fails validation.
     """
-    # Step 1: Validate transport, target, optional guest handle, and optional note.
+    # Step 1: Validate transport mode and sanitize target (stripping Git credentials).
     norm_transport = str(transport or "").strip().lower()
     if norm_transport not in VALID_INVITE_TRANSPORTS:
         raise ValueError(
@@ -301,6 +304,7 @@ def create_invite(
     if norm_transport == "github":
         clean_target = sanitize_repo_url(clean_target) or clean_target
 
+    # Step 2: Validate optional guest handle slug and sanitize optional host note.
     clean_guest = ""
     raw_guest = str(guest or "").strip()
     if raw_guest:
@@ -311,7 +315,7 @@ def create_invite(
 
     clean_note = magi.sanitize_display_text(note or "", max_chars=500).strip()
 
-    # Step 2: Build the formatted Invite Card text.
+    # Step 3: Load room display name and render the formatted Invite Card text.
     magi.ensure_layout()
     config = magi.load_config()
     room_name = magi.sanitize_display_text(config.get("room_name", "MAGI_1"), max_chars=64)
@@ -323,7 +327,7 @@ def create_invite(
         note=clean_note,
     )
 
-    # Step 3: Append record to private .magi_local/invites.json atomically.
+    # Step 4: Append bounded invite record to private .magi_local/invites.json (0600).
     record: Dict[str, Any] = {
         "id": f"inv-{secrets.token_hex(4)}",
         "created_at": magi.utc_iso(),
@@ -811,6 +815,7 @@ def build_state_snapshot() -> Dict[str, Any]:
     stale_count = 0
     released_count = 0
     for seat_id, p in magi.iter_all_seats():
+        # Classify each seat as active, dynamically stale, or released without writing disk.
         raw_status = str(p.get("status", "unknown"))
         stale = magi.is_seat_stale(p, idle_limit)
         if raw_status == "active" and stale:
@@ -823,10 +828,12 @@ def build_state_snapshot() -> Dict[str, Any]:
             status = raw_status
             released_count += 1
 
+        # Compute elapsed idle time and countdown minutes remaining before auto-reap.
         last_seen = magi.parse_iso(str(p.get("last_seen") or p.get("joined_at") or ""))
         idle_min = max(0, int((now - last_seen).total_seconds() // 60)) if last_seen else 0
         remaining = 0 if status != "active" else max(0, idle_limit - idle_min)
 
+        # Sanitize all peer-authored strings and evaluate local blocklist membership.
         safe_seat_id = magi.sanitize_display_text(seat_id, max_chars=64)
         raw_handle = str(p.get("handle", "")).strip() or magi.seat_prefix_of(seat_id)
         safe_handle = magi.sanitize_display_text(raw_handle, max_chars=64)
@@ -857,11 +864,12 @@ def build_state_snapshot() -> Dict[str, Any]:
             }
         )
 
-    # Step 4: Sort active seats first, then stale, then released.
+    # Step 4: Sort active seats first, then stale, then released; slice last 20 events.
     status_rank = {"active": 0, "stale": 1}
     seats_out.sort(key=lambda s: (status_rank.get(s["status"], 2), s["seat_id"]))
     recent_events = [_sanitize_event(ev) for ev in magi.collect_room_events()[-20:]]
 
+    # Step 5: Compute active work mode, effective human cap, and assemble full payload.
     work_mode = magi.get_work_mode(config)
     human_limit = magi.WORK_MODE_HUMAN_LIMITS[work_mode]
     raw_cap = config.get("max_humans", human_limit)
@@ -981,6 +989,10 @@ class HerderHandler(BaseHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
 
         # Step 2: Emit content-type-appropriate Content-Security-Policy header.
+        # Why HTML CSP allows 'unsafe-inline': herder_dashboard.html is a single
+        # zero-dependency self-contained file with inline <style>/<script> blocks
+        # and server-injected __HERDER_CSRF_TOKEN__, while all peer data is
+        # rendered via textContent/DOM APIs and JSON APIs stay default-src 'none'.
         if is_html:
             self.send_header(
                 "Content-Security-Policy",
@@ -1340,6 +1352,12 @@ def create_herder_server(
 ) -> ThreadingHTTPServer:
     """Create a hardened loopback ThreadingHTTPServer with optional TLS 1.2+.
 
+    Why use_https defaults to True here while main() defaults to loopback HTTP:
+    programmatic callers and security tests get secure-by-default TLS 1.2+
+    unless they explicitly opt out, whereas interactive CLI runs via main()
+    default to plain http://127.0.0.1 so users avoid self-signed browser cert
+    warnings unless they explicitly pass --https (or --cert/--key).
+
     Args:
         port: Loopback TCP port (0 for ephemeral test port).
         use_https: Enable TLS 1.2+ HTTPS (default: True).
@@ -1401,6 +1419,10 @@ def main() -> int:
     args = parser.parse_args()
 
     # Enable TLS 1.2+ when --https (or custom --cert/--key) is requested.
+    # Why CLI defaults to plain loopback HTTP (unlike create_herder_server()):
+    # 127.0.0.1 traffic never leaves the host, and plain HTTP avoids confusing
+    # self-signed certificate warnings in desktop browsers for first-time users,
+    # while --https remains one flag away for hardened local TLS sessions.
     use_https = bool(args.https or (args.cert and args.key)) and not args.no_https
     c_path = Path(args.cert) if args.cert else None
     k_path = Path(args.key) if args.key else None

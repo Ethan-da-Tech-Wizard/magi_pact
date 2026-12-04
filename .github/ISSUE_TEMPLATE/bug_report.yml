@@ -1,0 +1,85 @@
+name: Bug Report
+description: Report a bug in MAGI_1, MAGI_0, or the MAGI Pact docs/tooling.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please **do not** include personal paths, private IPs, tokens, or secrets in your report.
+        For security vulnerabilities, use **GitHub Private Vulnerability Reporting** instead (see `SECURITY.md`).
+
+  - type: dropdown
+    id: kit
+    attributes:
+      label: Affected Kit / Component
+      description: Which part of the repository is affected?
+      options:
+        - magi_1
+        - magi_0
+        - pact (root docs / packaging / CI)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Linux
+        - macOS
+        - Windows (PowerShell / cmd)
+        - Chrome OS (Crostini / Codespaces)
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: python_version
+    attributes:
+      label: Python Version
+      description: Output of `python3 --version` (or `py --version` on Windows).
+      placeholder: "e.g. Python 3.12.4"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Sync Transport
+      description: How is the room folder synced across machines?
+      options:
+        - Git / GitHub
+        - Syncthing
+        - LAN / VPN Share
+        - Local Only (single machine)
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal commands or GUI clicks to reproduce the issue.
+      placeholder: |
+        1. Run `python3 magi.py sit --user alice --cli claude`
+        2. Run `python3 magi.py ...`
+        3. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: "`magi.py doctor` & Error Output"
+      description: Paste the output of `python3 magi.py doctor` (and any traceback). Scrub local usernames/paths first.
+      render: text
+    validations:
+      required: false

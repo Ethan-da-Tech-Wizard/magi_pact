@@ -1,4 +1,17 @@
 <!DOCTYPE html>
+<!--
+  MAGI_1 Herder Dashboard — Live Room Monitor
+  ===========================================
+  Architecture:
+  - Single self-contained HTML/CSS/JS file served by `herder_gui.py` on
+    loopback (`127.0.0.1:8781`). Zero external CDN or build dependencies.
+  - Per-session CSRF protection: `herder_gui.py` replaces the
+    `__HERDER_CSRF_TOKEN__` placeholder in <meta name="herder-token"> at
+    response time; the script attaches it via `X-Herder-Token` on all POSTs.
+  - Read-only state polling: `refresh()` polls `GET /api/state` every 2s
+    (`cache: "no-store"`) and re-renders seats, claims, plans, close-work
+    candidates, access controls, and the room activity feed.
+-->
 <html lang="en">
 <head>
   <meta charset="utf-8" />
@@ -486,7 +499,13 @@
   <section id="roomFeed" class="feed" aria-live="polite"></section>
 
   <script>
-    // Automatically attach the per-session X-Herder-Token CSRF header to all POST calls.
+    /**
+     * CSRF Fetch Wrapper:
+     * Reads the per-session token injected by `herder_gui.py` into the
+     * <meta name="herder-token"> tag and automatically attaches it as the
+     * `X-Herder-Token` header on every outgoing POST request.
+     * Ignores unreplaced template placeholders (starting with "__").
+     */
     const _HERDER_CSRF = (document.querySelector('meta[name="herder-token"]') || {}).content || "";
     const _origFetch = window.fetch.bind(window);
     window.fetch = function(url, opts) {
@@ -496,14 +515,18 @@
       }
       return _origFetch(url, cfg);
     };
+
+    // Client-side mirrors of server room state updated on every /api/state poll.
     let stopActive = false;
     let inviteOnly = false;
     let targetTouched = false;
     let blockedSet = new Set();
     let latestJoinPrompt = "";
 
+    // Prevent auto-filling the default repo URL once the operator edits the field.
     const targetInput = document.getElementById("inviteTarget");
     targetInput.addEventListener("input", () => { targetTouched = true; });
+    // Submit the allowlist input on Enter for keyboard accessibility.
     const allowInput = document.getElementById("allowHandleInput");
     allowInput.addEventListener("keydown", (ev) => {
       if (ev.key === "Enter") {
@@ -512,12 +535,21 @@
       }
     });
 
+    /**
+     * Escapes untrusted strings for safe HTML interpolation (XSS defense).
+     * Used on all dynamic server fields (seat IDs, handles, paths, messages)
+     * before inserting them via `innerHTML` or `data-*` attributes.
+     */
     function esc(value) {
       return String(value ?? "").replace(/[&<>"']/g, c => (
         {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]
       ));
     }
 
+    /**
+     * Copies text to the system clipboard using the async Clipboard API,
+     * falling back to selecting the invite card textarea and `execCommand`.
+     */
     async function copyText(text) {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
@@ -529,6 +561,7 @@
       return document.execCommand("copy");
     }
 
+    /** Copies the currently generated invite card text and shows transient feedback. */
     async function copyInviteCard() {
       const box = document.getElementById("inviteCardText");
       const confirmEl = document.getElementById("copyConfirm");
@@ -544,6 +577,7 @@
       }
     }
 
+    /** Copies only the cached JOIN_PROMPT snippet from the latest room state. */
     async function copyJoinPromptOnly() {
       const statusEl = document.getElementById("inviteStatus");
       if (!latestJoinPrompt) {
@@ -561,6 +595,12 @@
       }
     }
 
+    /**
+     * Invite Card Generator:
+     * Sends transport/target/guest/note options to `POST /api/invite`
+     * (optionally auto-approving the guest handle in Invite-Only mode),
+     * displays the resulting guest card, and attempts to copy it to clipboard.
+     */
     async function generateInvite() {
       const statusEl = document.getElementById("inviteStatus");
       const transport = document.getElementById("inviteTransport").value;
@@ -612,6 +652,11 @@
       }
     }
 
+    /**
+     * Blocks or unblocks a user handle via `POST /api/block`.
+     * @param {string} handle - Target handle to block or unblock.
+     * @param {boolean} unblock - When true, removes the handle from the blocklist.
+     */
     async function toggleBlock(handle, unblock) {
       if (!handle) return;
       try {
@@ -626,6 +671,11 @@
       }
     }
 
+    /**
+     * Work-Mode Switcher:
+     * Updates the room collaboration mode ("solo", "pair", or "group")
+     * via `POST /api/work_mode` and refreshes seat/mode badges.
+     */
     async function setWorkMode(mode) {
       const statusEl = document.getElementById("allowStatus");
       try {
@@ -650,6 +700,7 @@
       }
     }
 
+    /** Toggles room access between Open Room and Invite-Only via `POST /api/access_mode`. */
     async function toggleInviteMode() {
       const statusEl = document.getElementById("allowStatus");
       try {
@@ -675,6 +726,7 @@
       }
     }
 
+    /** Adds the handle entered in `#allowHandleInput` to the room allowlist (`POST /api/allow`). */
     async function approveHandle() {
       const inputEl = document.getElementById("allowHandleInput");
       const statusEl = document.getElementById("allowStatus");
@@ -706,6 +758,7 @@
       }
     }
 
+    /** Removes a previously approved handle from the room allowlist (`POST /api/allow`). */
     async function removeAllowHandle(handle) {
       if (!handle) return;
       const statusEl = document.getElementById("allowStatus");
@@ -729,6 +782,7 @@
       }
     }
 
+    /** Force-releases an active or stale seat without blocking its handle (`POST /api/kick`). */
     async function kickSeat(seatId) {
       if (!seatId) return;
       try {
@@ -743,6 +797,11 @@
       }
     }
 
+    /**
+     * Triggers the 4-check Safety Gate (`POST /api/check`):
+     * Rule 16 compliance, Claim Collisions, Handoff Budget, and PII & Secrets.
+     * Renders per-gate pass/fail badges and an itemized issue list.
+     */
     async function runSafetyGate() {
       const panel = document.getElementById("safetyGatePanel");
       const summaryEl = document.getElementById("gateSummary");
@@ -807,12 +866,25 @@
       }
     }
 
+    /** Formats a byte count into human-readable B or KiB units for plan listings. */
     function formatBytes(bytes) {
       const n = Number(bytes) || 0;
       if (n < 1024) return `${n} B`;
       return `${(n / 1024).toFixed(1)} KiB`;
     }
 
+    /**
+     * Main Polling Loop (`GET /api/state`):
+     * Fetches the read-only room snapshot and synchronizes all dashboard panels:
+     * 1. Emergency STOP banner & toggle button
+     * 2. Room access mode (Open vs. Invite-Only) & allowlist chips
+     * 3. Room summary stats & Solo/Pair/Group work-mode selector
+     * 4. Local invite history (most recent 8 entries)
+     * 5. Live seat cards (active/warn/stale/released states, file claims, kick/block)
+     * 6. Active chunk plans (`plans/`) & close-work candidates (`candidates/`) with
+     *    SHA-256 base-file drift badges ("In Sync" vs. "Base File Drifted")
+     * 7. Blocked handles list & recent room activity feed
+     */
     async function refresh() {
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
@@ -826,15 +898,18 @@
           latestJoinPrompt = data.join_prompt;
         }
 
+        // Pre-populate the invite target once from server defaults unless user edited it.
         if (!targetTouched && !targetInput.value && data.default_repo_url) {
           targetInput.value = data.default_repo_url;
         }
 
+        // 1. Emergency STOP banner and header control button.
         document.getElementById("stopBanner").style.display = stopActive ? "block" : "none";
         const stopBtn = document.getElementById("stopBtn");
         stopBtn.textContent = stopActive ? "Resume Room (Clear STOP)" : "Emergency STOP";
         stopBtn.className = stopActive ? "ok" : "danger";
 
+        // 2. Room access mode (Open Room vs. Invite-Only) and allowlist chips.
         const modeBadge = document.getElementById("roomModeBadge");
         const modeBtn = document.getElementById("inviteModeBtn");
         modeBadge.textContent = inviteOnly ? "Invite-Only" : "Open Room";
@@ -854,6 +929,7 @@
           `).join("");
         }
 
+        // 3. Summary counters and Solo/Pair/Group work-mode selector state.
         const activeHumans = Array.isArray(data.active_humans) ? data.active_humans.length : 0;
         document.getElementById("activeCount").textContent = `${data.active_count ?? 0} / ${activeHumans}`;
         const cmode = String(data.work_mode || data.collaboration_mode || "group").toLowerCase();
@@ -879,6 +955,7 @@
         document.getElementById("claimCount").textContent = (data.claims || []).length;
         document.getElementById("idleLaw").textContent = `${Math.round((data.idle_timeout_minutes || 120) / 60)}h`;
 
+        // 4. Recent local invite history (newest first, capped at 8).
         const historyEl = document.getElementById("inviteHistoryList");
         const invites = Array.isArray(data.invites) ? data.invites : [];
         if (!invites.length) {
@@ -895,6 +972,7 @@
           `).join("");
         }
 
+        // 5. Live seat cards: warn when <= 15m remain before the 2-hour idle law.
         const grid = document.getElementById("seatGrid");
         const seats = Array.isArray(data.seats) ? data.seats : [];
         if (!seats.length) {
@@ -940,6 +1018,7 @@
           }).join("");
         }
 
+        // 6a. Active chunk plans from `plans/`.
         const plansEl = document.getElementById("plansList");
         const plans = Array.isArray(data.plans) ? data.plans : [];
         if (!plans.length) {
@@ -953,6 +1032,8 @@
           `).join("");
         }
 
+        // 6b. Close-work candidates from `candidates/` with SHA-256 base-file drift badges.
+        // Server compares each candidate's recorded base hash against the current working tree.
         const candEl = document.getElementById("candidatesList");
         const candidates = Array.isArray(data.candidates) ? data.candidates : [];
         if (!candidates.length) {
@@ -977,6 +1058,7 @@
           }).join("");
         }
 
+        // 7a. Blocked handles panel with 1-click unblock chips.
         const blockedListEl = document.getElementById("blockedList");
         if (!blockedHandles.length) {
           blockedListEl.innerHTML = '<span class="meta">No handles are currently blocked.</span>';
@@ -989,6 +1071,7 @@
           `).join("");
         }
 
+        // 7b. Recent room activity feed (newest first).
         const feed = document.getElementById("roomFeed");
         const events = Array.isArray(data.recent_events) ? data.recent_events : [];
         if (!events.length) {
@@ -1007,11 +1090,13 @@
       }
     }
 
+    /** Explicitly reaps seats that have exceeded the 2-hour idle law (`POST /api/reap`). */
     async function triggerReap() {
       await fetch("/api/reap", { method: "POST" });
       await refresh();
     }
 
+    /** Toggles the room-wide Emergency STOP latch (`POST /api/stop`, `clear: true` to resume). */
     async function toggleStop() {
       await fetch("/api/stop", {
         method: "POST",
@@ -1021,6 +1106,7 @@
       await refresh();
     }
 
+    // Initial render followed by 2-second read-only polling.
     refresh();
     setInterval(refresh, 2000);
   </script>

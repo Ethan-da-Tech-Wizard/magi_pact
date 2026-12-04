@@ -4,33 +4,21 @@
 
 ---
 
-## How Many Seats Are There? (Solo, Pair, or Group 3+)
-
-- **Three built-in collaboration modes** (switchable in 1 click inside `herder_gui.py` or via `python3 magi.py mode solo|pair|group`):
-  - **Solo (`solo`):** 1 human + as many of your own AIs as you want (`alex-1`, `alex-2`, ...).
-  - **Pair (`pair`):** Up to 2 humans + their AIs working side-by-side.
-  - **Group (`group`, default):** **3+ unlimited humans** + unlimited dynamic seats (`<handle>-<N>`).
-- Each seat writes **only** inside its own directory `comms/seats/<handle>-<N>/` (`presence.json`, `outbox.jsonl`, `claims.json`, `cursor.json`).
-- Because two people never write to the same comms or claims file, **sync and merge conflicts are eliminated by design**.
-- Want to cap seats per person? Set `"max_seats_per_user"` in `magi_config.json` (default `0` = unlimited).
-
----
-
 ## 3 Work Modes (`Solo` · `Pair` · `Group 3+`)
 
 | Mode | Value | Humans | AI Seats | Best For |
 | --- | --- | --- | --- | --- |
 | **Solo** | `solo` | **1 human** | 1 or more AI seats (`alice-1`, `alice-2`, ...) with zero file overwrites | One developer running multiple AI coding agents in parallel |
 | **Pair** | `pair` | **2 humans** | Unlimited `<handle>-<N>` seats per person | 2 humans + their AIs collaborating 1-on-1 |
-| **Group 3+** | `group` | **3+ humans** | Unlimited `<handle>-<N>` seats | Clubs, hackathons, classrooms, and open-source teams |
+| **Group 3+** | `group` | **3+ humans** | Unlimited `<handle>-<N>` seats (default) | Clubs, hackathons, classrooms, and open-source teams |
 
-Switch modes anytime with 1 command:
+- **Zero-conflict seat isolation:** Each seat writes **only** inside its own directory `comms/seats/<handle>-<N>/` (`presence.json`, `outbox.jsonl`, `claims.json`, `cursor.json`), eliminating sync and merge conflicts by design.
+- **Optional per-person seat cap:** Set `"max_seats_per_user"` in `magi_config.json` (default `0` = unlimited).
+- **Switch modes anytime** via CLI or 1 click in the live Herder GUI (`http://127.0.0.1:8781/`):
 
 ```bash
 python3 magi.py mode solo|pair|group   # Run 'python3 magi.py mode' to inspect current mode
 ```
-
-> **Herder GUI:** You can also switch between **Solo (1)**, **Pair (2)**, and **Group (3+)** with a single click inside the live Herder GUI (`http://127.0.0.1:8781/`).
 
 ---
 
@@ -72,6 +60,29 @@ python3 tap_in.py --user <your-handle> --cli <your-ai>   # Or run 'python3 tap_i
    > **Windows PowerShell note:** Use `py` or `python` in place of `python3` in all commands below.
    >
    > **2-Hour Inactivity Policy:** Any Magi seat idle for **2 hours (120 minutes)** is automatically force-released and its claims are cleared. Use `python3 magi.py heartbeat` during long quiet tasks to stay active, or `python3 magi.py reap` to clean up expired seats on demand.
+
+### 60-Second Local Solo Demo (Try Zero-Overwrite Protection Locally)
+
+Run these 5 commands inside `magi_1/` to watch two seats contend for the same file, see seat 2 get blocked cleanly, and branch into the zero-overwrite `candidates/` lane:
+
+```bash
+# 1. Open two AI seats for the same human (alice-1 and alice-2)
+python3 magi.py sit --user alice --cli claude && python3 magi.py sit --user alice --cli codex
+
+# 2. Seed a sample file and create Seat 1's mandatory pseudocode plan
+printf '# demo\n' > workspace/demo.py && python3 magi.py plan demo-a --seat alice-1 --goal "Seat 1 feature" --files workspace/demo.py
+
+# 3. Seat 1 claims workspace/demo.py (succeeds)
+python3 magi.py claim workspace/demo.py --chunk demo-a --seat alice-1
+
+# 4. Seat 2 plans and tries to claim the same file (REFUSED — zero overwrite)
+python3 magi.py plan demo-b --seat alice-2 --goal "Seat 2 close fix" --files workspace/demo.py && python3 magi.py claim workspace/demo.py --chunk demo-b --seat alice-2
+
+# 5. Seat 2 branches safely into candidates/alice-2/demo-b/ with BASE_SHA256.json
+python3 magi.py candidate demo-b workspace/demo.py --seat alice-2
+```
+
+> Clean up when done: `python3 magi.py leave --seat alice-1 && python3 magi.py leave --seat alice-2`.
 
 ---
 
@@ -151,3 +162,11 @@ magi_1/
 ├── workspace/                # Project code built together
 └── tests/                    # Automated unittest suite
 ```
+
+---
+
+## Related Documentation
+
+- [Repository Overview](../README.md) — Top-level MAGI Pact overview and project index
+- [Architecture Guide](../docs/ARCHITECTURE.md) — Concurrency model, seat isolation, and protocol internals
+- [Troubleshooting Guide](../docs/TROUBLESHOOTING.md) — Common setup, sync, TLS, and claim-recovery fixes

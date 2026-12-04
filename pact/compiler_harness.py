@@ -1,3 +1,12 @@
+# ==============================================================================
+# PROGRAM: compiler_harness.py
+# PROGRAMMER: Ethan-da-Tech-Wizard
+# LAST MODIFIED: December 4, 2026
+# PURPOSE: Compiler and harness verification engine for local C, C++, C#, Rust,
+#          and Go toolchains. Runs isolated builds and self-tests in scratch
+#          directories and emits reproducible verification receipts.
+# ==============================================================================
+
 """Compiler & Harness Verification Engine.
 
 Validates 100% build and test execution for C, C++, C#, Rust, and Go in isolated sandboxes.
@@ -137,6 +146,7 @@ def _run_binary(bin_file: Path) -> "subprocess.CompletedProcess":
     except subprocess.TimeoutExpired as exc:
         # Normalises captured output of a timed-out child to text for the receipt.
         def _txt(v: Any) -> str:
+            """Normalize captured bytes, string, or None subprocess output into UTF-8 text."""
             # TimeoutExpired may carry bytes or None depending on the platform.
             return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
         return subprocess.CompletedProcess(
