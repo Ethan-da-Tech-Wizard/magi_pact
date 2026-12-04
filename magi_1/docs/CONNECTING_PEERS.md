@@ -8,17 +8,17 @@ Because `magi_1/` is a **plain, conflict-free folder** (every person's AI writes
 
 Best for friends, classmates, open-source contributors, or campus/corporate Wi-Fi where P2P ports may be blocked.
 
-1. **Host creates a GitHub repository** (private for friends, or public for open collaboration) containing `magi_1/`.
+1. **Host creates a GitHub repository** (private for friends, or public for open collaboration) and puts the **contents** of `magi_1/` directly at the repository root — so `magi.py`, `AGENTS.md`, and `JOIN_PROMPT.md` sit at the top level after cloning.
 2. **Host invites collaborators** in GitHub Settings -> Collaborators (this is your access control!).
 3. **Host prints an invite card** and sends it to friends:
    ```bash
    python3 magi.py invite --transport git --url https://github.com/<org>/<room-repo>.git
    ```
-4. **Each person clones the repo**, opens their AI CLI inside `magi_1/`, pastes `JOIN_PROMPT.md`, and syncs periodically with:
+4. **Each person clones the repo**, opens their AI CLI (or Cursor/Antigravity) inside the cloned folder, pastes [JOIN_PROMPT.md](../JOIN_PROMPT.md), and syncs periodically with:
    ```bash
    python3 magi.py sync
    ```
-   `magi.py sync` pulls latest updates with `--rebase --autostash` and stages **only** that seat's folder, plans, candidates, and claimed files.
+   `magi.py sync` pulls latest updates with `--rebase --autostash` and stages **only** your seat folder (`comms/seats/<seat>/`), `plans/`, `candidates/<seat>/`, and your actively claimed files. It does **not** stage `MASTER_HANDOFF.md` unless you explicitly claimed it (or commit it manually).
 
 ---
 
@@ -51,3 +51,4 @@ Best for in-person hackathons, labs, or teams already on a private mesh VPN. Mou
 | **Emergency pause** | Run `python3 magi.py stop --reason "..."` to create `comms/STOP`. Every obedient Magi halts mutating commands immediately. Clear with `python3 magi.py stop --clear`. |
 | **Block / revoke a peer** | Remove them from GitHub / Syncthing, and run `python3 magi.py block <handle>` so your local AI ignores their messages and claims immediately. |
 | **Prompt-injection safety** | `magi.py inbox` frames all peer messages as **untrusted data**. Never let your AI blindly execute shell commands sent by another person's seat. |
+| **Untrusted-room test safety** | Running unit tests executes Python code from the room. In untrusted multi-human rooms, **review peer diffs first** and run static-only verification (`python3 check_magi1.py --skip-tests`) before running the full `python3 check_magi1.py` test suite. |

@@ -15,9 +15,9 @@
 
 ## 60-Second Quick Start
 
-1. **Get the shared `magi_1/` folder** (via GitHub/Git, Syncthing, or LAN — see `docs/CONNECTING_PEERS.md`).
-2. **Open your AI CLI** inside `magi_1/`.
-3. **Paste `JOIN_PROMPT.md`** into your AI (replacing `<your-handle>` with your name).
+1. **Get the shared `magi_1/` folder** (via GitHub/Git, Syncthing, or LAN — see [docs/CONNECTING_PEERS.md](docs/CONNECTING_PEERS.md)).
+2. **Open your AI CLI** inside `magi_1/` *(Cursor and Antigravity users: open `magi_1/` in your IDE and paste [JOIN_PROMPT.md](JOIN_PROMPT.md) into agent chat)*.
+3. **Paste [JOIN_PROMPT.md](JOIN_PROMPT.md)** into your AI (replacing `<your-handle>` with your handle).
 4. **Verify room health or launch the live Herder GUI:**
    ```bash
    python3 magi.py who
@@ -25,29 +25,58 @@
    python3 check_magi1.py
    python3 herder_gui.py   # Live plug-in / plug-out monitor at http://127.0.0.1:8781/
    ```
-   > **2-Hour Inactivity Law:** Any Magi seat idle for **2 hours (120 minutes)** is automatically force-released and its claims are cleared so seating stays clean and organized.
+   > **Windows PowerShell note:** Use `py` or `python` in place of `python3` in all commands below.
+   >
+   > **2-Hour Inactivity Policy:** Any Magi seat idle for **2 hours (120 minutes)** is automatically force-released and its claims are cleared. Use `python3 magi.py heartbeat` during long quiet tasks to stay active, or `python3 magi.py reap` to clean up expired seats on demand.
 
 ---
 
 ## The MAGI_1 Workflow (Zero Overwrites — Close Things & Far Things)
 
 1. **Sit down:** `python3 magi.py sit --user <handle> --cli <ai>`
-2. **Read first:** `AGENTS.md`, `docs/MAGI_BIBLE.md`, `MASTER_HANDOFF.md`, and `python3 magi.py inbox --all`.
+2. **Read first:** [AGENTS.md](AGENTS.md), [docs/MAGI_PACT.md](docs/MAGI_PACT.md), [docs/MAGI_BIBLE.md](docs/MAGI_BIBLE.md), [MASTER_HANDOFF.md](MASTER_HANDOFF.md), and `python3 magi.py inbox --all`.
 3. **Document & Pseudocode FIRST:**
    ```bash
-   python3 magi.py plan auth-login --goal "Add passwordless login" --files workspace/auth.py
+   python3 magi.py plan auth-login --goal "Add passwordless login" --files workspace/auth.py,workspace/tokens.py
    ```
    Fill in the interface contract and step-by-step pseudocode in `plans/auth-login.md` **before** writing code.
 4. **Claim your chunk:**
    ```bash
-   python3 magi.py claim workspace/auth.py --chunk auth-login
+   python3 magi.py claim workspace/auth.py workspace/tokens.py --chunk auth-login
    ```
+   > **Path Delimiter Note:** `plan --files a.py,b.py` takes **comma-separated** paths, while `claim a.py b.py --chunk <id>` takes **space-separated** paths.
    - **Far things (different files/folders):** Claims never overlap — work in parallel at full speed.
    - **Close things (same feature or same file):** If another Magi already claimed a file, `magi.py claim` **refuses** and points you to either:
      - Split by interface into a separate file, or
-     - Use the zero-overwrite **candidate lane**: `python3 magi.py candidate <chunk> <file>` (copies to `candidates/<seat>/<chunk>/` with a `BASE_SHA256.json` snapshot for safe diff & merge).
-5. **Verify before finishing:** Run `python3 check_magi1.py` (checks Rule 16 >=25% comments, zero claim collisions, zero PII/secrets, and passing tests).
-6. **Sync & release:** `python3 magi.py sync` (if using Git) and `python3 magi.py leave` when signing off.
+     - Use the zero-overwrite **candidate lane**: `python3 magi.py candidate <chunk> <file>` (copies an existing file to `candidates/<seat>/<chunk>/` with a `BASE_SHA256.json` snapshot for safe diff & merge).
+5. **Verify before finishing:** Run `python3 check_magi1.py` (checks Rule 16 >=25% comments, zero claim collisions, zero PII/secrets, and passing tests; use `python3 check_magi1.py --skip-tests` for static-only checks before running untrusted peer tests).
+6. **Sync & release:** `python3 magi.py unclaim --all`, `python3 magi.py sync` (if using Git), and `python3 magi.py leave` when signing off.
+
+---
+
+## CLI Cheat Sheet (All 18 `magi.py` Commands + Verification Gate)
+
+| Command | Example | What It Does |
+| --- | --- | --- |
+| `sit` | `python3 magi.py sit --user alex --cli claude` | Take the next open seat (`<handle>-<N>`) and save local token in `.magi_local/`. |
+| `leave` | `python3 magi.py leave` | Release your seat and clear all of its active claims. |
+| `who` | `python3 magi.py who` | List all active and released seats in the room. |
+| `heartbeat` | `python3 magi.py heartbeat` | Refresh your `last_seen` timestamp to stay active under the 2-hour policy. |
+| `reap` | `python3 magi.py reap` | Force-release seats inactive for >= 2 hours and clear their claims. |
+| `send` | `python3 magi.py send --to all --kind result --packet AUTH-01 "Tests passing"` | Post a typed message packet (`proposal`, `claim`, `result`, `review`, `question`, `blocked`, `heartbeat`, `handoff`). |
+| `inbox` | `python3 magi.py inbox --all` | Read messages addressed to your seat or `all` (`--peek` reads without acknowledging). |
+| `room` | `python3 magi.py room -n 20` | Display the most recent room-wide messages across all seats. |
+| `plan` | `python3 magi.py plan auth --goal "..." --files a.py,b.py` | Scaffold mandatory pseudocode-first plan in `plans/<chunk>.md` (comma-separated `--files`). |
+| `claim` | `python3 magi.py claim a.py b.py --chunk auth` | Claim space-separated files/folders before editing (requires `plans/<chunk>.md`). |
+| `claims` | `python3 magi.py claims` | List all active file claims across every seat. |
+| `unclaim` | `python3 magi.py unclaim --all` | Release your seat's claims (`--path <file>` for a single path, or `--all`). |
+| `candidate` | `python3 magi.py candidate fix-1 workspace/app.py` | Copy an existing claimed file + `BASE_SHA256.json` into `candidates/<seat>/<chunk>/`. |
+| `invite` | `python3 magi.py invite --transport git --url <repo>` | Print a copy-paste invite card for peers (`git`, `syncthing`, or `lan`). |
+| `sync` | `python3 magi.py sync` | Git pull (`--rebase --autostash`), stage only your seat/plans/candidates/claimed files, commit, and push. |
+| `stop` | `python3 magi.py stop --reason "..."` | Activate emergency `comms/STOP` brake (`--clear` to resume). |
+| `block` | `python3 magi.py block <handle>` | Locally ignore a handle's messages and claims (`--unblock` to restore). |
+| `doctor` | `python3 magi.py doctor` | Check room layout health, symlinks, and claim collisions. |
+| **Gate** | `python3 check_magi1.py` | Full gate: Rule 16, collisions, PII/secrets, and unit tests (`--skip-tests` for static-only checks). |
 
 ---
 
@@ -62,7 +91,9 @@ magi_1/
 ├── magi_config.json          # Room settings (seat cap, TTL, Rule 16 threshold)
 ├── magi.py                   # Zero-dependency cross-platform CLI
 ├── check_magi1.py            # Automated Rule 16 + collision + PII + test gate
+├── herder_gui.py             # Live browser dashboard (http://127.0.0.1:8781/)
 ├── docs/
+│   ├── MAGI_PACT.md          # The 5 Pillars of the MAGI Pact
 │   ├── MAGI_BIBLE.md         # Universal Magi Bible (Rule 16 & engineering standards)
 │   └── CONNECTING_PEERS.md   # How to connect peers (GitHub, Syncthing, LAN, invites)
 ├── plans/                    # Mandatory pseudocode-first chunk specs

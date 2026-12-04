@@ -1,7 +1,16 @@
-# MAGI PACT: AGENT OPERATING DIRECTIVE (32-SEAT PRODUCTION MESH)
+# MAGI PACT: AGENT OPERATING DIRECTIVE (LEGACY v1 — `pact/`)
 
-> **FOR ANY AI CODING AGENT ENTERING THIS WORKSPACE (Claude Code, Cursor, Antigravity, Codex):**
-> You are representing your developer in a federated multi-agent production environment. Follow these exact protocol rules.
+> [!IMPORTANT]
+> **FOR NEW SESSIONS, DO NOT USE THIS FILE:**
+> - **Collaborating with other humans & AIs?** Open [`magi_1/AGENTS.md`](magi_1/AGENTS.md) instead.
+> - **Running your own personal multi-device fleet?** Open [`magi_0/AGENTS.md`](magi_0/AGENTS.md) instead.
+>
+> Everything below applies **only** to the preserved **Legacy v1 prototype (`pact/` package)**.
+
+---
+
+> **FOR ANY AI CODING AGENT ENTERING A LEGACY v1 (`pact/`) WORKSPACE (Claude Code, Cursor, Antigravity, Codex):**
+> You are representing your developer in a federated multi-agent environment. Follow these exact Legacy v1 protocol rules.
 
 ---
 

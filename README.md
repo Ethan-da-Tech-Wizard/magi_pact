@@ -8,14 +8,24 @@
 
 ## Choose Your Download: `MAGI_0` vs. `MAGI_1`
 
-Clone this repository (`git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git`) and copy **either** standalone folder to start immediately — zero external dependencies, works on Linux, macOS, and Windows:
+**Prerequisites:** Python **3.9+** and **Git** (zero third-party pip packages required — works on Linux, macOS, and Windows).  
+*(Windows PowerShell: use `py` or `python` instead of `python3`, and `Copy-Item -Recurse` instead of `cp -r`.)*
+
+Clone this repository (`git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git`) and copy **either** standalone folder to start immediately:
 
 | Kit | Best For | Seats | Conflict Protection | Key Features |
 | --- | --- | --- | --- | --- |
 | **[`magi_0/`](magi_0/README.md)** | **Your own multi-device fleet** (desktop + laptops synced via Syncthing/Git) | **32 seats** (`1–32`, first-come, first-served; no orchestrator) | Per-seat `comms/agentN/` outbox & claims | PII-scrubbed personal fleet template, `sit`/`send`/`inbox`/`claim`/`stop`, local `.magi_local/` tokens |
 | **[`magi_1/`](magi_1/README.md)** | **Collaborating with other people & their AIs** (friends, teams, open source) | **Unlimited** (`<handle>-<N>`, optional per-user cap in `magi_config.json`) | Per-seat `comms/seats/<seat>/` + **`candidates/` close-work lane** | Universal Magi Bible (Rule 16 >=25% comments), mandatory Pseudocode-First `plans/`, untrusted-peer safety, `check_magi1.py` gate, `JOIN_PROMPT.md`, `invite`, Git `sync`, `STOP`, `block` |
 
-### Quick Start — `MAGI_1` (Tap In With Other People's AIs)
+### Joining a Friend's Existing `MAGI_1` Room (2 Lines)
+```bash
+git clone <friend-room-repo-url> && cd <room-folder>
+python3 magi.py sit --user <your-handle> --cli <claude|codex|gemini|antigravity>
+```
+Then paste [`JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md) into your AI CLI (or Cursor / Antigravity agent chat).
+
+### Hosting a New `MAGI_1` Room (Tap In With Other People's AIs)
 ```bash
 git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git
 cp -r magi_pact/magi_1 ./my_magi_room && cd my_magi_room
@@ -24,6 +34,7 @@ python3 check_magi1.py
 ```
 - **Connecting peers (GitHub, Syncthing, or LAN):** See [`magi_1/docs/CONNECTING_PEERS.md`](magi_1/docs/CONNECTING_PEERS.md).
 - **60-second AI bootstrap prompt:** Paste [`magi_1/JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md) into any AI CLI.
+- **5 Pillars of the MAGI Pact:** See [`magi_1/docs/MAGI_PACT.md`](magi_1/docs/MAGI_PACT.md).
 - **Universal Magi Bible (Rule 16 & engineering workflow):** See [`magi_1/docs/MAGI_BIBLE.md`](magi_1/docs/MAGI_BIBLE.md).
 
 ### Quick Start — `MAGI_0` (Your Own Personal Multi-Device Fleet)
@@ -35,8 +46,14 @@ python3 magi.py sit --cli <claude|codex|gemini|antigravity> --host workstation-1
 - Sync `./my_personal_fleet` across your own devices with Syncthing (keep `.stignore`) or a private Git repo (keep `.gitignore`).
 
 ---
+---
 
-## Legacy v1 Prototype (`pact/` package)
+> [!IMPORTANT]
+> ## Legacy v1 (`pact/`) — For new rooms, use `magi_1/` or `magi_0/` above
+>
+> Everything below documents the preserved **Legacy v1 prototype (`pact/` + `bin/magi_pact`)** for backwards compatibility only. New users should start with [`magi_1/`](magi_1/README.md) or [`magi_0/`](magi_0/README.md) above.
+
+### Legacy v1 Overview (`pact/` package)
 
 The original v1 prototype package (`pact/` + `bin/magi_pact`) remains preserved below for backwards compatibility:
 

@@ -4,7 +4,7 @@
 # ==============================================================================
 # PROGRAM:       magi_0/magi.py
 # PROGRAMMER:    Magi Pact Open Contributors
-# LAST MODIFIED: 2026-12-03
+# LAST MODIFIED: 2026-12-04
 # PURPOSE:       PII-scrubbed, zero-dependency, cross-platform CLI for running a
 #                personal multi-device AI fleet (seats 1-32, first-come-first-served,
 #                no orchestrator). Each seat writes strictly to comms/agentN/
@@ -12,6 +12,8 @@
 #
 # CHANGE HISTORY:
 #   2026-12-03  Magi 2  Initial scrubbed MAGI_0 public template conforming to Rule 16.
+#   2026-12-04  Magi 2  Hardened symlink chains, path traversal, inbox sanitization,
+#                       read-only who, constant-time token compare, and JSON resilience.
 # ==============================================================================
 
 """MAGI_0: Personal 32-seat multi-device AI fleet CLI (stdlib-only, zero PII)."""
@@ -20,12 +22,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 import json
 import os
-import platform
 import re
 import secrets
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
@@ -45,6 +48,14 @@ SEAT_NUMBERS: Tuple[int, ...] = tuple(range(1, 33))
 # Mandatory 2-hour (120-minute) inactivity timeout before automatic force-leave.
 IDLE_TIMEOUT_MINUTES: int = 120
 
+# Claim TTL bounds in minutes (1 minute minimum, 24 hours maximum).
+MIN_CLAIM_TTL_MINUTES: int = 1
+MAX_CLAIM_TTL_MINUTES: int = 1440
+
+# Hard read size caps to prevent memory exhaustion on corrupted or hostile files.
+MAX_OUTBOX_BYTES: int = 10 * 1024 * 1024
+MAX_JSON_BYTES: int = 2 * 1024 * 1024
+
 # Valid message packet kinds for peer-to-peer fleet communication.
 VALID_KINDS: Set[str] = {
     "proposal",
@@ -57,12 +68,25 @@ VALID_KINDS: Set[str] = {
     "handoff",
 }
 
+# Protected top-level directories that may never be claimed by peer agents.
+SENSITIVE_PREFIXES: Set[str] = {".magi_local", ".git", "comms"}
+
 MAX_MESSAGE_CHARS: int = 2000
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+# Terminal and Unicode display sanitization patterns (ANSI/OSC, C0/C1, bidi).
+ANSI_OSC_RE = re.compile(
+    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b[@-Z\\-_]"
+)
+CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+BIDI_CHARS_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 
 
 # ------------------------------------------------------------------------------
-# Utility Helpers (Time, Atomic JSON, Hashing, Path Safety)
+# Utility Helpers (Time, Symlink Safety, Atomic JSON, Display Sanitization)
 # ------------------------------------------------------------------------------
 def utc_now() -> datetime:
     """Return the current timezone-aware UTC datetime.
@@ -119,10 +143,111 @@ def sanitize_slug(raw: str, label: str = "value") -> str:
     return slug
 
 
+def sanitize_display_text(text: str) -> str:
+    """Strip terminal escape sequences, control characters, and Unicode bidi overrides.
+
+    Preserves newline ('\\n') and tab ('\\t') for readable multi-line messages while
+    blocking ANSI/OSC injection, C0/C1 control codes, and Trojan Source bidi chars.
+
+    Args:
+        text: Untrusted peer text to sanitize before terminal output.
+
+    Returns:
+        str: Sanitized plain text safe for terminal display.
+    """
+    cleaned = ANSI_OSC_RE.sub("", text)
+    cleaned = CTRL_CHARS_RE.sub("", cleaned)
+    cleaned = BIDI_CHARS_RE.sub("", cleaned)
+    return cleaned
+
+
+def _chmod_safe(path: Path, mode: int) -> None:
+    """Apply POSIX file permissions best-effort (no-op if unsupported by OS).
+
+    Args:
+        path: Target file or directory path.
+        mode: Octal permission bits (e.g., 0o700 or 0o600).
+    """
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        # Windows or restricted filesystems may not support POSIX chmod bits.
+        pass
+
+
+def _replace_with_retry(
+    src: Path, dst: Path, retries: int = 5, delay: float = 0.05
+) -> None:
+    """Atomically replace dst with src, retrying transient Windows file locks.
+
+    Args:
+        src: Temporary source file path.
+        dst: Destination file path.
+        retries: Maximum retry attempts on PermissionError.
+        delay: Base sleep delay in seconds between retries.
+    """
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt == retries - 1:
+                raise
+            time.sleep(delay * (attempt + 1))
+
+
+def has_symlink_in_chain(path: Path, root: Optional[Path] = None) -> bool:
+    """Return True if root, path, or any intermediate component is a symlink.
+
+    Also returns True if path lexically escapes root.
+
+    Args:
+        path: Target path to inspect.
+        root: Anchor directory; defaults to ROOT_DIR.
+
+    Returns:
+        bool: True if a symlink or root escape is detected.
+    """
+    base = root if root is not None else ROOT_DIR
+    if base.is_symlink() or path.is_symlink():
+        return True
+    try:
+        rel = path.relative_to(base)
+    except ValueError:
+        try:
+            rel = path.relative_to(base.resolve())
+            base = base.resolve()
+        except ValueError:
+            return True
+    cur = base
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def assert_no_symlink_in_chain(path: Path, root: Optional[Path] = None) -> None:
+    """Fail closed if root, path, or any intermediate directory is a symlink.
+
+    Args:
+        path: Target path to verify.
+        root: Anchor directory; defaults to ROOT_DIR.
+    """
+    base = root if root is not None else ROOT_DIR
+    if has_symlink_in_chain(path, base):
+        raise SystemExit(
+            f"Security error: symlink or root escape detected in path '{path}'."
+        )
+
+
 def ensure_layout() -> None:
-    """Ensure comms/ and .magi_local/ directories exist."""
+    """Ensure comms/ and private .magi_local/ (0o700) directories exist."""
+    assert_no_symlink_in_chain(COMMS_DIR, ROOT_DIR)
+    assert_no_symlink_in_chain(LOCAL_DIR, ROOT_DIR)
     COMMS_DIR.mkdir(parents=True, exist_ok=True)
     LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    _chmod_safe(LOCAL_DIR, 0o700)
 
 
 def seat_dir(seat_num: int) -> Path:
@@ -139,43 +264,70 @@ def seat_dir(seat_num: int) -> Path:
     return COMMS_DIR / f"agent{seat_num}"
 
 
-def atomic_write_json(path: Path, payload: Any) -> None:
+def atomic_write_text(
+    path: Path, text: str, mode: Optional[int] = None
+) -> None:
+    """Write UTF-8 text atomically with LF endings, symlink checks, and retry.
+
+    Cleans up any orphaned temporary file if writing or replacing fails.
+
+    Args:
+        path: Target file path inside ROOT_DIR.
+        text: Text content to write.
+        mode: Optional POSIX permission mode applied before replace.
+    """
+    assert_no_symlink_in_chain(path, ROOT_DIR)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(f".{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
+            if mode is not None:
+                _chmod_safe(tmp_path, mode)
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        _replace_with_retry(tmp_path, path)
+    except BaseException:
+        # Remove orphaned .tmp file on any I/O failure or interrupt.
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write_json(
+    path: Path, payload: Any, mode: Optional[int] = None
+) -> None:
     """Write JSON atomically via temp file and os.replace(), rejecting symlinks.
 
     Args:
         path: Target file path.
         payload: JSON-serializable object.
+        mode: Optional POSIX permission mode (e.g., 0o600 for private files).
     """
-    if path.is_symlink():
-        raise SystemExit(f"Security error: refusing to write symlink {path}")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(f".{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    assert_no_symlink_in_chain(path, ROOT_DIR)
     text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    with open(tmp_path, "w", encoding="utf-8") as handle:
-        handle.write(text)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp_path, path)
+    atomic_write_text(path, text, mode=mode)
 
 
 def append_jsonl(path: Path, record: Dict[str, Any]) -> None:
-    """Append one JSON record to an outbox.jsonl file with fsync.
+    """Append one JSON record to an outbox.jsonl file with fsync and symlink checks.
 
     Args:
         path: Outbox file path.
         record: Event dictionary.
     """
-    if path.is_symlink():
-        raise SystemExit(f"Security error: refusing to append symlink {path}")
+    assert_no_symlink_in_chain(path, ROOT_DIR)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as handle:
+    with open(path, "a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
 
 
 def read_json_safe(path: Path) -> Optional[Any]:
-    """Read a JSON file safely, returning None if absent, invalid, or symlinked.
+    """Read a JSON file safely, returning None if absent, oversized, invalid, or symlinked.
 
     Args:
         path: JSON file path.
@@ -183,16 +335,21 @@ def read_json_safe(path: Path) -> Optional[Any]:
     Returns:
         Optional[Any]: Parsed object or None.
     """
-    if not path.exists() or path.is_symlink():
+    if has_symlink_in_chain(path, ROOT_DIR) or not path.exists():
         return None
     try:
+        if path.stat().st_size > MAX_JSON_BYTES:
+            return None
         return json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, ValueError):
         return None
 
 
 def normalize_rel_path(raw_path: str) -> str:
-    """Normalize a relative workspace path and prevent '..' directory traversal.
+    """Normalize a relative workspace path and block traversal, symlinks, and protected dirs.
+
+    Rejects empty strings, '.', '..', leading '/', Windows drive prefixes, null bytes,
+    symlinked chains, and sensitive prefixes (.magi_local, .git, comms).
 
     Args:
         raw_path: User-supplied relative file path.
@@ -200,58 +357,120 @@ def normalize_rel_path(raw_path: str) -> str:
     Returns:
         str: Normalized POSIX relative path inside MAGI_0.
     """
-    cleaned = raw_path.replace("\\", "/").strip()
+    if "\x00" in raw_path:
+        raise SystemExit("Security error: path cannot contain null bytes.")
+    cleaned = raw_path.strip().replace("\\", "/")
     if not cleaned:
         raise SystemExit("Error: path cannot be empty.")
-    cand = Path(cleaned)
-    if cand.is_absolute() or ".." in cand.parts:
-        raise SystemExit(f"Security error: path '{raw_path}' must stay inside MAGI_0.")
-    resolved = (ROOT_DIR / cand).resolve()
+    if cleaned.startswith("/") or WIN_DRIVE_RE.match(cleaned):
+        raise SystemExit(
+            f"Security error: path '{raw_path}' must be relative inside MAGI_0."
+        )
+    cleaned = cleaned.rstrip("/")
+    if not cleaned:
+        raise SystemExit("Error: path cannot be empty.")
+
+    # Step 1: Reject empty, '.', or '..' path segments before resolution.
+    parts = cleaned.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise SystemExit(
+            f"Security error: path '{raw_path}' contains disallowed segment."
+        )
+
+    # Step 2: Block claims targeting protected control or repository directories.
+    if parts[0].lower() in SENSITIVE_PREFIXES:
+        raise SystemExit(
+            f"Security error: path '{raw_path}' targets protected prefix '{parts[0]}'."
+        )
+
+    # Step 3: Verify no symlink exists anywhere in the path chain inside ROOT_DIR.
+    candidate = ROOT_DIR.joinpath(*parts)
+    assert_no_symlink_in_chain(candidate, ROOT_DIR)
+
+    # Step 4: Confirm canonical resolved path stays strictly inside ROOT_DIR.
+    resolved = candidate.resolve()
     try:
-        return resolved.relative_to(ROOT_DIR.resolve()).as_posix()
+        rel = resolved.relative_to(ROOT_DIR.resolve()).as_posix()
     except ValueError as exc:
         raise SystemExit(f"Security error: path '{raw_path}' escapes MAGI_0.") from exc
+    if not rel or rel == "." or rel.split("/")[0].lower() in SENSITIVE_PREFIXES:
+        raise SystemExit(f"Security error: path '{raw_path}' is disallowed.")
+    return rel
 
 
 def paths_overlap(path_a: str, path_b: str) -> bool:
-    """Check if two normalized relative paths are identical or nested.
+    """Check case-insensitively if two normalized relative paths are identical or nested.
 
     Args:
         path_a: First relative path.
         path_b: Second relative path.
 
     Returns:
-        bool: True if paths overlap.
+        bool: True if paths overlap on case-sensitive or case-insensitive filesystems.
     """
-    a = path_a.rstrip("/")
-    b = path_b.rstrip("/")
+    a = path_a.replace("\\", "/").strip().rstrip("/").lower()
+    b = path_b.replace("\\", "/").strip().rstrip("/").lower()
+    if not a or not b:
+        return False
     return a == b or a.startswith(b + "/") or b.startswith(a + "/")
 
 
 def check_stop_brake() -> None:
     """Fail closed if comms/STOP exists."""
-    if STOP_FILE.exists():
+    if STOP_FILE.exists() or STOP_FILE.is_symlink():
         raise SystemExit(
             "STOP ACTIVE: comms/STOP exists. Run 'python3 magi.py stop --clear' to resume."
         )
+
+
+def is_seat_stale(
+    presence: Dict[str, Any],
+    now: Optional[datetime] = None,
+    timeout_minutes: int = IDLE_TIMEOUT_MINUTES,
+) -> bool:
+    """Determine whether an active seat has exceeded the inactivity timeout.
+
+    Args:
+        presence: Parsed presence.json dictionary.
+        now: Optional reference UTC datetime.
+        timeout_minutes: Inactivity threshold in minutes.
+
+    Returns:
+        bool: True if the seat is active but stale (inactive >= timeout_minutes).
+    """
+    if presence.get("status") != "active":
+        return False
+    ref_now = now or utc_now()
+    cutoff = ref_now - timedelta(minutes=max(1, int(timeout_minutes)))
+    last_seen = parse_iso(
+        str(presence.get("last_seen") or presence.get("joined_at") or "")
+    )
+    return last_seen is None or last_seen <= cutoff
 
 
 # ------------------------------------------------------------------------------
 # Local Session & Claim Helpers
 # ------------------------------------------------------------------------------
 def save_local_session(seat_num: int, token: str) -> None:
-    """Store the private local connection token in .magi_local/.
+    """Store the private local connection token in .magi_local/ with 0o600 permissions.
 
     Args:
         seat_num: Seat number 1..32.
         token: Private 32-hex session token.
     """
+    assert_no_symlink_in_chain(LOCAL_DIR, ROOT_DIR)
     LOCAL_DIR.mkdir(parents=True, exist_ok=True)
+    _chmod_safe(LOCAL_DIR, 0o700)
     atomic_write_json(
         LOCAL_DIR / f"seat_{seat_num}.session.json",
         {"seat": seat_num, "token": token, "saved_at": utc_iso()},
+        mode=0o600,
     )
-    atomic_write_json(LOCAL_DIR / "current_seat.json", {"seat": seat_num})
+    atomic_write_json(
+        LOCAL_DIR / "current_seat.json",
+        {"seat": seat_num},
+        mode=0o600,
+    )
 
 
 def resolve_local_seat(explicit_seat: Optional[int] = None) -> Tuple[int, str]:
@@ -279,6 +498,8 @@ def resolve_local_seat(explicit_seat: Optional[int] = None) -> Tuple[int, str]:
 def verify_ownership(seat_num: int, token: str) -> Dict[str, Any]:
     """Verify seat_num is active and matches the caller's private token hash.
 
+    Uses constant-time hmac.compare_digest() to prevent timing side-channels.
+
     Args:
         seat_num: Seat number 1..32.
         token: Local private token.
@@ -290,13 +511,19 @@ def verify_ownership(seat_num: int, token: str) -> Dict[str, Any]:
     if not isinstance(presence, dict) or presence.get("status") != "active":
         raise SystemExit(f"Error: seat {seat_num} is not active. Run 'python3 magi.py sit'.")
     actual_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    if presence.get("token_sha256") != actual_hash:
+    expected_hash = presence.get("token_sha256")
+    if not isinstance(expected_hash, str) or not hmac.compare_digest(
+        expected_hash, actual_hash
+    ):
         raise SystemExit(f"Error: token mismatch for seat {seat_num}.")
     return presence
 
 
 def collect_active_claims() -> List[Dict[str, Any]]:
-    """Aggregate all active, non-expired claims across seats 1..32.
+    """Aggregate all active, non-expired claims across non-stale seats 1..32.
+
+    Ignores released seats, stale seats (>= 120m idle), expired claims, and
+    malformed non-list/non-dict JSON entries.
 
     Returns:
         List[Dict[str, Any]]: Active claims across the personal fleet.
@@ -308,10 +535,21 @@ def collect_active_claims() -> List[Dict[str, Any]]:
         presence = read_json_safe(sdir / "presence.json")
         if not isinstance(presence, dict) or presence.get("status") != "active":
             continue
+        # Treat stale seats' claims as inactive without mutating their files.
+        if is_seat_stale(presence, now=now):
+            continue
         claims = read_json_safe(sdir / "claims.json")
         if not isinstance(claims, dict):
             continue
-        for item in claims.get("claims", []):
+        raw_claims = claims.get("claims")
+        if not isinstance(raw_claims, list):
+            continue
+        for item in raw_claims:
+            if not isinstance(item, dict):
+                continue
+            path_val = item.get("path")
+            if not isinstance(path_val, str) or not path_val.strip():
+                continue
             exp = parse_iso(str(item.get("expires_at", "")))
             if exp and exp > now:
                 enriched = dict(item)
@@ -332,8 +570,9 @@ def reap_idle_seats(timeout_minutes: int = IDLE_TIMEOUT_MINUTES) -> List[int]:
     Returns:
         List[int]: Seat numbers that were force-released.
     """
-    # Step 1: Compute the UTC inactivity cutoff timestamp.
-    cutoff = utc_now() - timedelta(minutes=max(1, int(timeout_minutes)))
+    # Step 1: Compute the reference UTC timestamp for inactivity checks.
+    now = utc_now()
+    threshold = max(1, int(timeout_minutes))
     reaped: List[int] = []
     # Step 2: Check all 32 seats and force-release any active seat past the cutoff.
     for num in SEAT_NUMBERS:
@@ -341,11 +580,10 @@ def reap_idle_seats(timeout_minutes: int = IDLE_TIMEOUT_MINUTES) -> List[int]:
         presence = read_json_safe(sdir / "presence.json")
         if not isinstance(presence, dict) or presence.get("status") != "active":
             continue
-        last_seen = parse_iso(str(presence.get("last_seen") or presence.get("joined_at") or ""))
-        if last_seen is None or last_seen <= cutoff:
+        if is_seat_stale(presence, now=now, timeout_minutes=threshold):
             presence["status"] = "released"
-            presence["released_at"] = utc_iso()
-            presence["release_reason"] = f"idle_timeout_{timeout_minutes}m"
+            presence["released_at"] = utc_iso(now)
+            presence["release_reason"] = f"idle_timeout_{threshold}m"
             atomic_write_json(sdir / "presence.json", presence)
             atomic_write_json(sdir / "claims.json", {"seat": num, "claims": []})
             reaped.append(num)
@@ -356,7 +594,7 @@ def reap_idle_seats(timeout_minutes: int = IDLE_TIMEOUT_MINUTES) -> List[int]:
 # Subcommands
 # ------------------------------------------------------------------------------
 def cmd_sit(args: argparse.Namespace) -> int:
-    """Take the lowest open seat (1-32) for this personal device.
+    """Take the lowest open or stale seat (1-32) for this personal device.
 
     Args:
         args: Parsed CLI arguments (cli, host, seat, json).
@@ -366,43 +604,58 @@ def cmd_sit(args: argparse.Namespace) -> int:
     """
     ensure_layout()
     check_stop_brake()
-    reap_idle_seats()
     cli_name = sanitize_slug(args.cli, "cli name")
-    raw_host = args.host or platform.node().split(".")[0] or "node"
+    # Default host to generic 'workstation' so real machine hostnames never leak.
+    raw_host = args.host.strip() if args.host else "workstation"
     host_label = sanitize_slug(raw_host, "host label")
 
-    # Step 1: Choose requested seat or lowest open seat in 1..32.
+    # Step 1: Choose requested seat or lowest open/stale seat in 1..32.
+    now = utc_now()
     chosen: Optional[int] = None
+    reclaimed_stale = False
     candidates = [args.seat] if args.seat else list(SEAT_NUMBERS)
     for num in candidates:
         p = read_json_safe(seat_dir(num) / "presence.json")
         if not isinstance(p, dict) or p.get("status") != "active":
             chosen = num
             break
+        if is_seat_stale(p, now=now):
+            chosen = num
+            reclaimed_stale = True
+            break
     if chosen is None:
-        raise SystemExit("Error: all 32 seats are currently active (or requested seat is occupied).")
+        raise SystemExit(
+            "Error: all 32 seats are currently active (or requested seat is occupied)."
+        )
 
-    # Step 2: Generate private token and write seat presence + empty claims.
+    # Step 2: Verify symlink safety, generate private token, and write seat state.
+    sdir = seat_dir(chosen)
+    assert_no_symlink_in_chain(sdir, ROOT_DIR)
+    sdir.mkdir(parents=True, exist_ok=True)
     token = secrets.token_hex(16)
     token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    sdir = seat_dir(chosen)
-    sdir.mkdir(parents=True, exist_ok=True)
+    now_iso = utc_iso(now)
     payload = {
         "seat": chosen,
         "cli": cli_name,
         "host": host_label,
         "status": "active",
-        "joined_at": utc_iso(),
-        "last_seen": utc_iso(),
+        "joined_at": now_iso,
+        "last_seen": now_iso,
         "token_sha256": token_hash,
     }
     atomic_write_json(sdir / "presence.json", payload)
-    if not (sdir / "claims.json").exists():
-        atomic_write_json(sdir / "claims.json", {"seat": chosen, "claims": []})
+    claims_path = sdir / "claims.json"
+    if reclaimed_stale or not claims_path.exists():
+        atomic_write_json(claims_path, {"seat": chosen, "claims": []})
     save_local_session(chosen, token)
 
     if args.json:
-        print(json.dumps({k: v for k, v in payload.items() if k != "token_sha256"}, indent=2))
+        print(
+            json.dumps(
+                {k: v for k, v in payload.items() if k != "token_sha256"}, indent=2
+            )
+        )
     else:
         print(f"You are Magi {chosen} ({cli_name} on {host_label}).")
         print(f"Inbox: python3 magi.py inbox --seat {chosen} --all")
@@ -410,7 +663,7 @@ def cmd_sit(args: argparse.Namespace) -> int:
 
 
 def cmd_leave(args: argparse.Namespace) -> int:
-    """Release an active seat and clear its claims.
+    """Release an active seat, clear its claims, and clean up current_seat.json.
 
     Args:
         args: Parsed CLI arguments.
@@ -421,17 +674,31 @@ def cmd_leave(args: argparse.Namespace) -> int:
     ensure_layout()
     seat_num, token = resolve_local_seat(args.seat)
     presence = verify_ownership(seat_num, token)
+    now_iso = utc_iso()
     presence["status"] = "released"
-    presence["released_at"] = utc_iso()
-    presence["last_seen"] = utc_iso()
+    presence["released_at"] = now_iso
+    presence["last_seen"] = now_iso
     atomic_write_json(seat_dir(seat_num) / "presence.json", presence)
     atomic_write_json(seat_dir(seat_num) / "claims.json", {"seat": seat_num, "claims": []})
+
+    # Clean up .magi_local/current_seat.json if it points to this released seat.
+    current_path = LOCAL_DIR / "current_seat.json"
+    if not has_symlink_in_chain(current_path, ROOT_DIR) and current_path.exists():
+        pointer = read_json_safe(current_path)
+        if not isinstance(pointer, dict) or pointer.get("seat") == seat_num:
+            try:
+                current_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
     print(f"Released Magi {seat_num} and cleared its claims.")
     return 0
 
 
 def cmd_who(args: argparse.Namespace) -> int:
-    """List all active and released seats across the 32-seat grid.
+    """List all seats across the 32-seat grid (strictly read-only).
+
+    Computes staleness dynamically without mutating any seat directory.
 
     Args:
         args: Parsed CLI arguments.
@@ -440,15 +707,20 @@ def cmd_who(args: argparse.Namespace) -> int:
         int: 0 on success.
     """
     ensure_layout()
-    reap_idle_seats()
+    now = utc_now()
     found = False
     for num in SEAT_NUMBERS:
         p = read_json_safe(seat_dir(num) / "presence.json")
         if isinstance(p, dict):
             found = True
+            raw_status = str(p.get("status", "?"))
+            display_status = "stale" if is_seat_stale(p, now=now) else raw_status
+            cli_val = sanitize_display_text(str(p.get("cli", "?")))
+            host_val = sanitize_display_text(str(p.get("host", "?")))
+            seen_val = sanitize_display_text(str(p.get("last_seen", "?")))
             print(
-                f"  Magi {num:<2}  {p.get('status', '?'):<10} cli={p.get('cli', '?'):<12} "
-                f"host={p.get('host', '?'):<14} seen={p.get('last_seen', '?')}"
+                f"  Magi {num:<2}  {display_status:<10} cli={cli_val:<12} "
+                f"host={host_val:<14} seen={seen_val}"
             )
     if not found:
         print("No seats occupied yet. Run 'python3 magi.py sit' to take Seat 1.")
@@ -477,9 +749,10 @@ def cmd_send(args: argparse.Namespace) -> int:
         raise SystemExit(f"Error: text must be 1..{MAX_MESSAGE_CHARS} characters.")
 
     event_id = f"agent{seat_num}:{args.packet}:{secrets.token_hex(4)}"
+    now_iso = utc_iso()
     event = {
         "event_id": event_id,
-        "timestamp": utc_iso(),
+        "timestamp": now_iso,
         "from_seat": seat_num,
         "to": args.to.strip(),
         "kind": kind,
@@ -487,14 +760,16 @@ def cmd_send(args: argparse.Namespace) -> int:
         "text": text,
     }
     append_jsonl(seat_dir(seat_num) / "outbox.jsonl", event)
-    presence["last_seen"] = utc_iso()
+    presence["last_seen"] = now_iso
     atomic_write_json(seat_dir(seat_num) / "presence.json", presence)
     print(f"Sent {event_id} -> {args.to}")
     return 0
 
 
 def cmd_inbox(args: argparse.Namespace) -> int:
-    """Read messages addressed to this seat or 'all' and update cursor on --all.
+    """Read messages addressed to this seat or 'all' with untrusted-data fencing.
+
+    Refreshes this seat's last_seen timestamp and updates cursor.json on --all.
 
     Args:
         args: Parsed CLI arguments.
@@ -504,26 +779,44 @@ def cmd_inbox(args: argparse.Namespace) -> int:
     """
     ensure_layout()
     seat_num, token = resolve_local_seat(args.seat)
-    verify_ownership(seat_num, token)
+    presence = verify_ownership(seat_num, token)
+
+    # Refresh own last_seen timestamp on inbox poll so active readers do not go stale.
+    presence["last_seen"] = utc_iso()
+    atomic_write_json(seat_dir(seat_num) / "presence.json", presence)
 
     cursor_path = seat_dir(seat_num) / "cursor.json"
     cursor = read_json_safe(cursor_path)
-    seen: Set[str] = set(cursor.get("seen_ids", [])) if isinstance(cursor, dict) else set()
+    raw_seen = cursor.get("seen_ids") if isinstance(cursor, dict) else []
+    seen: Set[str] = {str(item) for item in raw_seen} if isinstance(raw_seen, list) else set()
 
-    # Collect unread messages across all seats' outboxes.
+    # Collect unread messages across all other seats' outboxes with size & symlink guards.
     unread: List[Dict[str, Any]] = []
     for num in SEAT_NUMBERS:
         if num == seat_num:
             continue
         outbox = seat_dir(num) / "outbox.jsonl"
-        if not outbox.exists() or outbox.is_symlink():
+        if has_symlink_in_chain(outbox, ROOT_DIR) or not outbox.exists():
             continue
-        for line in outbox.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            if outbox.stat().st_size > MAX_OUTBOX_BYTES:
+                print(
+                    f"Warning: skipping oversized outbox for Magi {num} "
+                    f"(exceeds {MAX_OUTBOX_BYTES} bytes).",
+                    file=sys.stderr,
+                )
+                continue
+            raw_text = outbox.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in raw_text.splitlines():
             if not line.strip():
                 continue
             try:
                 ev = json.loads(line)
             except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
                 continue
             if str(ev.get("to")) in (str(seat_num), f"agent{seat_num}", "all"):
                 if str(ev.get("event_id")) not in seen:
@@ -534,22 +827,32 @@ def cmd_inbox(args: argparse.Namespace) -> int:
         print(f"Magi {seat_num} inbox: no new messages.")
         return 0
 
+    # Display each peer message sanitized and wrapped in explicit untrusted-data fences.
     for ev in unread:
-        print(
-            f"[{ev.get('timestamp')}] Magi {ev.get('from_seat')} -> {ev.get('to')} "
-            f"({ev.get('kind')}) [{ev.get('packet')}]: {ev.get('text')}"
-        )
+        ev_id = sanitize_display_text(str(ev.get("event_id", "?")))
+        ts = sanitize_display_text(str(ev.get("timestamp", "?")))
+        sender = sanitize_display_text(str(ev.get("from_seat", "?")))
+        recipient = sanitize_display_text(str(ev.get("to", "?")))
+        kind = sanitize_display_text(str(ev.get("kind", "?")))
+        packet = sanitize_display_text(str(ev.get("packet", "?")))
+        body = sanitize_display_text(str(ev.get("text", "")))
+        print(f"--- BEGIN UNTRUSTED PEER MESSAGE ({ev_id}) ---")
+        print(f"[{ts}] Magi {sender} -> {recipient} ({kind}) [{packet}]: {body}")
+        print(f"--- END UNTRUSTED PEER MESSAGE ({ev_id}) ---")
 
     if args.all and not args.peek:
         seen.update(str(e.get("event_id")) for e in unread)
         atomic_write_json(
-            cursor_path, {"seat": seat_num, "updated_at": utc_iso(), "seen_ids": sorted(seen)}
+            cursor_path,
+            {"seat": seat_num, "updated_at": utc_iso(), "seen_ids": sorted(seen)},
         )
     return 0
 
 
 def cmd_claim(args: argparse.Namespace) -> int:
     """Claim exact file(s) in this seat's claims.json, refusing active overlaps.
+
+    Validates TTL bounds, prunes expired own claims, and refreshes last_seen.
 
     Args:
         args: Parsed CLI arguments.
@@ -559,8 +862,13 @@ def cmd_claim(args: argparse.Namespace) -> int:
     """
     ensure_layout()
     check_stop_brake()
+    if not (MIN_CLAIM_TTL_MINUTES <= args.ttl <= MAX_CLAIM_TTL_MINUTES):
+        raise SystemExit(
+            f"Error: --ttl must be between {MIN_CLAIM_TTL_MINUTES} "
+            f"and {MAX_CLAIM_TTL_MINUTES} minutes."
+        )
     seat_num, token = resolve_local_seat(args.seat)
-    verify_ownership(seat_num, token)
+    presence = verify_ownership(seat_num, token)
 
     paths = [normalize_rel_path(p) for p in args.paths]
     others = [c for c in collect_active_claims() if c["seat"] != seat_num]
@@ -573,24 +881,43 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 )
                 return 1
 
+    # Step 1: Prune malformed, expired, and superseded claims from own claims.json.
     now = utc_now()
     expires = now + timedelta(minutes=args.ttl)
     claims_path = seat_dir(seat_num) / "claims.json"
     current = read_json_safe(claims_path)
-    items = [
-        c
-        for c in (current.get("claims", []) if isinstance(current, dict) else [])
-        if c.get("path") not in paths
-    ]
+    raw_items = current.get("claims") if isinstance(current, dict) else []
+    new_paths_lower = {p.lower() for p in paths}
+    items: List[Dict[str, Any]] = []
+    if isinstance(raw_items, list):
+        for existing_item in raw_items:
+            if not isinstance(existing_item, dict):
+                continue
+            existing_path = existing_item.get("path")
+            if not isinstance(existing_path, str) or not existing_path.strip():
+                continue
+            if existing_path.lower() in new_paths_lower:
+                continue
+            exp = parse_iso(str(existing_item.get("expires_at", "")))
+            if exp and exp > now:
+                items.append(existing_item)
+
+    # Step 2: Append newly claimed paths and refresh own last_seen timestamp.
+    now_iso = utc_iso(now)
+    exp_iso = utc_iso(expires)
     for p in paths:
-        items.append({"path": p, "claimed_at": utc_iso(now), "expires_at": utc_iso(expires)})
+        items.append({"path": p, "claimed_at": now_iso, "expires_at": exp_iso})
     atomic_write_json(claims_path, {"seat": seat_num, "claims": items})
+    presence["last_seen"] = now_iso
+    atomic_write_json(seat_dir(seat_num) / "presence.json", presence)
     print(f"Magi {seat_num} claimed {len(paths)} path(s) (TTL {args.ttl}m).")
     return 0
 
 
 def cmd_reap(args: argparse.Namespace) -> int:
     """Manually run the 2-hour inactivity force-leave sweep for MAGI_0.
+
+    Guarded by the emergency STOP brake to prevent mutations while halted.
 
     Args:
         args: Parsed CLI arguments with optional --minutes override.
@@ -599,7 +926,11 @@ def cmd_reap(args: argparse.Namespace) -> int:
         int: 0 on success.
     """
     ensure_layout()
-    reaped = reap_idle_seats(args.minutes or IDLE_TIMEOUT_MINUTES)
+    check_stop_brake()
+    minutes = args.minutes if args.minutes is not None else IDLE_TIMEOUT_MINUTES
+    if minutes < 1:
+        raise SystemExit("Error: --minutes must be >= 1.")
+    reaped = reap_idle_seats(minutes)
     if reaped:
         print(f"Force-released idle seat(s): {', '.join(f'Magi {n}' for n in reaped)}")
     else:
@@ -626,7 +957,7 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    """Activate or clear the fleet emergency STOP file.
+    """Activate or clear the fleet emergency STOP file safely.
 
     Args:
         args: Parsed CLI arguments.
@@ -635,12 +966,13 @@ def cmd_stop(args: argparse.Namespace) -> int:
         int: 0 on success.
     """
     ensure_layout()
+    assert_no_symlink_in_chain(STOP_FILE, ROOT_DIR)
     if args.clear:
         if STOP_FILE.exists():
             STOP_FILE.unlink()
         print("Cleared comms/STOP.")
         return 0
-    STOP_FILE.write_text(f"STOP activated at {utc_iso()}\n", encoding="utf-8")
+    atomic_write_text(STOP_FILE, f"STOP activated at {utc_iso()}\n")
     print("Activated comms/STOP.")
     return 0
 
@@ -659,7 +991,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_sit = sub.add_parser("sit", help="Take the lowest open seat (1-32).")
     p_sit.add_argument("--cli", default="ai", help="AI CLI name")
-    p_sit.add_argument("--host", default="", help="Short device label")
+    p_sit.add_argument("--host", default="", help="Short device label (default: workstation)")
     p_sit.add_argument("--seat", type=int, default=None, help="Optional seat number 1-32")
     p_sit.add_argument("--json", action="store_true", help="Output JSON")
     p_sit.set_defaults(func=cmd_sit)
@@ -668,7 +1000,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_leave.add_argument("--seat", type=int, default=None)
     p_leave.set_defaults(func=cmd_leave)
 
-    p_who = sub.add_parser("who", help="List all seats in the 32-seat grid.")
+    p_who = sub.add_parser("who", help="List all seats in the 32-seat grid (read-only).")
     p_who.set_defaults(func=cmd_who)
 
     p_send = sub.add_parser("send", help="Send a typed message via your outbox.")
