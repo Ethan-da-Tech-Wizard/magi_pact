@@ -1,0 +1,10 @@
+# Local private tokens and session state (NEVER commit or share)
+.magi_local/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+*.swp
+*.tmp
+.pytest_cache/

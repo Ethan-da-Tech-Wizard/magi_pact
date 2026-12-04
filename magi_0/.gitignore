@@ -1,0 +1,8 @@
+# Local private session tokens (NEVER commit or sync)
+.magi_local/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+*.tmp

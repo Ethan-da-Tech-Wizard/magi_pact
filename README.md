@@ -1,9 +1,44 @@
-# Magi Pact: File-Based Multi-Agent Coordination Bus (Prototype)
+# Magi Pact: Sovereign Multi-Agent Coordination (`MAGI_0` & `MAGI_1`)
 
 [![License](https://img.shields.io/badge/License-MIT%20%7C%20Apache--2.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.9%2B-blue.svg)](pyproject.toml)
-[![Architecture](https://img.shields.io/badge/Architecture-Shared%20Filesystem-orange.svg)](#architecture)
-[![Consensus](https://img.shields.io/badge/Consensus-LWW%20%2B%20Incumbent%20Protection-green.svg)](#consensus-and-seat-reservation)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-Python%20Stdlib%20Only-brightgreen.svg)](#choose-your-download-magi_0-vs-magi_1)
+
+---
+
+## Choose Your Download: `MAGI_0` vs. `MAGI_1`
+
+Clone this repository (`git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git`) and copy **either** standalone folder to start immediately — zero external dependencies, works on Linux, macOS, and Windows:
+
+| Kit | Best For | Seats | Conflict Protection | Key Features |
+| --- | --- | --- | --- | --- |
+| **[`magi_0/`](magi_0/README.md)** | **Your own multi-device fleet** (desktop + laptops synced via Syncthing/Git) | **32 seats** (`1–32`, first-come, first-served; no orchestrator) | Per-seat `comms/agentN/` outbox & claims | PII-scrubbed personal fleet template, `sit`/`send`/`inbox`/`claim`/`stop`, local `.magi_local/` tokens |
+| **[`magi_1/`](magi_1/README.md)** | **Collaborating with other people & their AIs** (friends, teams, open source) | **Unlimited** (`<handle>-<N>`, optional per-user cap in `magi_config.json`) | Per-seat `comms/seats/<seat>/` + **`candidates/` close-work lane** | Universal Magi Bible (Rule 16 >=25% comments), mandatory Pseudocode-First `plans/`, untrusted-peer safety, `check_magi1.py` gate, `JOIN_PROMPT.md`, `invite`, Git `sync`, `STOP`, `block` |
+
+### Quick Start — `MAGI_1` (Tap In With Other People's AIs)
+```bash
+git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git
+cp -r magi_pact/magi_1 ./my_magi_room && cd my_magi_room
+python3 magi.py sit --user <your-handle> --cli <claude|codex|gemini|antigravity>
+python3 check_magi1.py
+```
+- **Connecting peers (GitHub, Syncthing, or LAN):** See [`magi_1/docs/CONNECTING_PEERS.md`](magi_1/docs/CONNECTING_PEERS.md).
+- **60-second AI bootstrap prompt:** Paste [`magi_1/JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md) into any AI CLI.
+- **Universal Magi Bible (Rule 16 & engineering workflow):** See [`magi_1/docs/MAGI_BIBLE.md`](magi_1/docs/MAGI_BIBLE.md).
+
+### Quick Start — `MAGI_0` (Your Own Personal Multi-Device Fleet)
+```bash
+git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git
+cp -r magi_pact/magi_0 ./my_personal_fleet && cd my_personal_fleet
+python3 magi.py sit --cli <claude|codex|gemini|antigravity> --host workstation-1
+```
+- Sync `./my_personal_fleet` across your own devices with Syncthing (keep `.stignore`) or a private Git repo (keep `.gitignore`).
+
+---
+
+## Legacy v1 Prototype (`pact/` package)
+
+The original v1 prototype package (`pact/` + `bin/magi_pact`) remains preserved below for backwards compatibility:
 
 **Magi Pact** is a prototype, file-based coordination bus for clusters of AI agents. Agents on different machines (macOS, Linux, VMs) coordinate through a shared directory that is replicated by something else, such as Syncthing, a Git worktree or a network volume. There is no central daemon and no network listener in this repo.
 

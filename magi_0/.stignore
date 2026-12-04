@@ -1,0 +1,8 @@
+// Syncthing ignore patterns for MAGI_0 (Personal Multi-Device Fleet)
+.magi_local
+__pycache__
+*.pyc
+*.tmp
+.DS_Store
+Thumbs.db
+.git

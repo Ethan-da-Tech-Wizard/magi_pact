@@ -1,0 +1,11 @@
+{
+  "room_name": "MAGI_1",
+  "protocol_version": "2.0.0",
+  "seat_mode": "unlimited_namespaced",
+  "max_seats_per_user": 0,
+  "default_claim_ttl_minutes": 60,
+  "require_pseudocode_plan": true,
+  "rule16_min_comment_percent": 25.0,
+  "transports_supported": ["git", "syncthing", "lan"],
+  "notes": "Set max_seats_per_user to 0 for unlimited seats per human, or any positive integer to cap."
+}

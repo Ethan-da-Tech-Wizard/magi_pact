@@ -1,0 +1,9 @@
+// Syncthing ignore patterns for MAGI_1
+// Never sync local private session tokens or temp files across machines.
+.magi_local
+__pycache__
+*.pyc
+*.tmp
+.DS_Store
+Thumbs.db
+.git
