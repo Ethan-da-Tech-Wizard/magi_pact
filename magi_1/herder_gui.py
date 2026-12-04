@@ -1268,8 +1268,16 @@ def ensure_local_tls_cert(local_dir: Optional[Path] = None) -> Tuple[Path, Path]
     if cert_path.exists() and key_path.exists():
         return cert_path, key_path
 
-    # Step 1: Verify openssl is installed before invoking cert generation.
+    # Step 1: Locate openssl on PATH, with Git-for-Windows fallback on Windows.
     openssl_bin = shutil.which("openssl")
+    if not openssl_bin and os.name == "nt":
+        for win_candidate in (
+            Path("C:/Program Files/Git/usr/bin/openssl.exe"),
+            Path("C:/Program Files (x86)/Git/usr/bin/openssl.exe"),
+        ):
+            if win_candidate.exists():
+                openssl_bin = str(win_candidate)
+                break
     if not openssl_bin:
         raise RuntimeError(
             "openssl is unavailable on PATH; install openssl or supply --cert and --key."

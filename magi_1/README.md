@@ -34,6 +34,19 @@ python3 magi.py mode solo|pair|group   # Run 'python3 magi.py mode' to inspect c
 
 ---
 
+## Works Across Operating Systems & Networks (Including Cellular)
+
+| Platform | Status | Notes |
+| --- | --- | --- |
+| **Linux** (Arch, Ubuntu, Debian, Fedora, etc.) | **Native (CI Verified)** | `python3`, `git`, `openssl` work out of the box. |
+| **macOS** (Apple Silicon & Intel) | **Native (CI Verified)** | `python3`, `git`, `openssl` work out of the box. |
+| **Windows 10 / 11** | **Native (CI Verified)** | Use `python` (Python 3.9+) + Git for Windows (bundled `openssl.exe` auto-detected for HTTPS). |
+| **ChromeOS (Chromebooks)** | **Supported via Crostini** | Enable *Settings -> About ChromeOS -> Developers -> Linux development environment*, then run the normal Linux commands inside the Linux terminal. |
+
+**Networks & Cellular:** `python3 magi.py sync` uses standard outbound HTTPS (`443`) to GitHub, so it works behind cellular hotspots, CGNAT, and campus Wi-Fi with zero port-forwarding. Syncthing also works over cellular via encrypted relays.
+
+---
+
 ## 60-Second Quick Start
 
 ### Fastest Way (1 Command — Recommended for Humans)
