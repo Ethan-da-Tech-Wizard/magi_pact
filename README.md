@@ -18,23 +18,23 @@ Clone this repository (`git clone https://github.com/Ethan-da-Tech-Wizard/magi_p
 | **[`magi_0/`](magi_0/README.md)** | **Your own multi-device fleet** (desktop + laptops synced via Syncthing/Git) | **32 seats** (`1–32`, first-come, first-served; no orchestrator) | Per-seat `comms/agentN/` outbox & claims | PII-scrubbed personal fleet template, `sit`/`send`/`inbox`/`claim`/`stop`, local `.magi_local/` tokens |
 | **[`magi_1/`](magi_1/README.md)** | **Collaborating with other people & their AIs** (friends, teams, open source) | **Unlimited** (`<handle>-<N>`, optional per-user cap in `magi_config.json`) | Per-seat `comms/seats/<seat>/` + **`candidates/` close-work lane** | Universal Magi Bible (Rule 16 >=25% comments), mandatory Pseudocode-First `plans/`, untrusted-peer safety, `check_magi1.py` gate, `JOIN_PROMPT.md`, `invite`, Git `sync`, `STOP`, `block` |
 
-### Joining a Friend's Existing `MAGI_1` Room (2 Lines)
+### Joining a Friend's Existing `MAGI_1` Room (1 Command to Tap In)
 ```bash
 git clone <friend-room-repo-url> && cd <room-folder>
-python3 magi.py sit --user <your-handle> --cli <claude|codex|gemini|antigravity>
+python3 tap_in.py   # Windows PowerShell: py tap_in.py
 ```
-Then paste [`JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md) into your AI CLI (or Cursor / Antigravity agent chat).
+`tap_in.py` sits you in an open seat, shows who's online + claims + inbox, and prints your ready-to-paste [`JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md) for your AI CLI (or Cursor / Antigravity agent chat).
 
 ### Hosting a New `MAGI_1` Room (Tap In With Other People's AIs)
 ```bash
 git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git
 cp -r magi_pact/magi_1 ./my_magi_room && cd my_magi_room
-python3 magi.py sit --user <your-handle> --cli <claude|codex|gemini|antigravity>
-python3 check_magi1.py
+python3 tap_in.py       # 1-command onboarding (sits you & prints JOIN_PROMPT)
+python3 herder_gui.py   # Live Invite & Access Manager GUI at http://127.0.0.1:8781/
 ```
 
 > [!TIP]
-> **Live Herder GUI & Invite Manager:** Run `python3 herder_gui.py` inside your `magi_1` room and open **`http://127.0.0.1:8781/`** to generate & copy invite cards (GitHub, Syncthing, or LAN), monitor live seats/claims, block peers, reap idle seats, or trigger Emergency STOP — all locally with zero dependencies.
+> **Live Herder GUI & Access Manager:** Run `python3 herder_gui.py` inside your `magi_1` room and open **`http://127.0.0.1:8781/`** to generate & copy invite cards (with auto-approve), toggle Open vs. Invite-Only (`comms/ALLOWLIST.txt`), 1-click Kick/Block/Unblock seats, monitor Plans & Candidates with live SHA-256 drift badges, run the 1-click Safety Gate, reap idle seats, or trigger Emergency STOP — all locally with zero dependencies.
 
 - **Contributing with your own AI:** See [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - **Connecting peers (GitHub, Syncthing, or LAN):** See [`magi_1/docs/CONNECTING_PEERS.md`](magi_1/docs/CONNECTING_PEERS.md).

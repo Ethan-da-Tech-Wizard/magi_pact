@@ -10,20 +10,36 @@ The fastest, easiest way to invite collaborators and manage a live room is the l
 
 1. **Launch the GUI** from inside your `magi_1/` room folder:
    ```bash
-   python3 herder_gui.py
+   python3 herder_gui.py   # Windows PowerShell: py herder_gui.py
    ```
    Then open **`http://127.0.0.1:8781/`** in your browser.
 2. **Generate an invite card:**
    - Pick your transport: **GitHub Repo**, **Syncthing**, or **LAN**.
    - Enter the target (repo URL, Syncthing Folder ID, or LAN path) plus an optional guest handle.
+   - Use **Auto-approve guest** to add the guest handle to `comms/ALLOWLIST.txt` automatically when Invite-Only mode is enabled.
    - Click **Generate & Copy Invite Card**, then paste it to your collaborator.
+3. **For guests — 1-command Tap-In:**
+   Once a guest has the shared `magi_1/` folder, they just run:
+   ```bash
+   python3 tap_in.py   # Windows PowerShell: py tap_in.py
+   ```
+   `tap_in.py` sits them in an open seat, shows who's online + claims + inbox, and prints their ready-to-paste `JOIN_PROMPT`.
+
+### Host Controls Built Into `http://127.0.0.1:8781/`
+
+- **Open vs. Invite-Only Toggle (`comms/ALLOWLIST.txt`):** Switch between open access and an allowlisted room in one click, and manage approved handles directly in the GUI.
+- **Auto-Approve Guest:** Automatically adds a guest handle to `comms/ALLOWLIST.txt` when generating an Invite Card.
+- **1-Click Kick / Block / Unblock:** Force-release, block (`comms/BLOCKED.txt`), or unblock seats right on each live seat card.
+- **Plans & Close-Work Candidates Monitor:** Track active `plans/` and `candidates/` with a live **SHA-256 drift badge** showing whether the base file has changed.
+- **1-Click Run Safety Gate:** Run live checks for **Rule 16**, **Claim Collisions**, **Handoff Budget**, and **PII & Secrets** from the dashboard.
+- **Reap Idle (2h) & Emergency STOP:** Clear stale seats/claims or toggle `comms/STOP` instantly.
 
 ### 2-Layer Access & Safety Model
 
 | Layer | What It Controls | How You Manage It |
 | --- | --- | --- |
 | **Layer 1: Transport Gatekeeper** | Who can read/write the shared room folder at all | **GitHub rooms:** Add or revoke collaborators in GitHub repo **Settings -> Collaborators** (or via `gh api`).<br>**Syncthing rooms:** Approve or remove peers by **Syncthing Device ID**. |
-| **Layer 2: Live Room Controls (Herder GUI)** | Instant local moderation inside an active room | All 1-click on `http://127.0.0.1:8781/`:<br>- **Block / Unblock** (`comms/BLOCKED.txt`) — immediately ignores a peer's messages and claims.<br>- **Reap Idle (2h)** — releases stale seats and expired claims.<br>- **Emergency STOP** — writes `comms/STOP` so every obedient Magi halts mutating actions. |
+| **Layer 2: Live Room Controls (Herder GUI)** | Instant local moderation & safety inside an active room | All 1-click on `http://127.0.0.1:8781/`:<br>- **Open vs. Invite-Only** (`comms/ALLOWLIST.txt`) + **Auto-approve guest** on Invite Cards.<br>- **Kick / Block / Unblock** right on seat cards (`comms/BLOCKED.txt`).<br>- **Plans & Candidates** monitor with live **SHA-256 drift badge**.<br>- **Run Safety Gate** (`Rule 16`, `Claim Collisions`, `Handoff Budget`, `PII & Secrets`).<br>- **Reap Idle (2h)** & **Emergency STOP** (`comms/STOP`). |
 
 ---
 
@@ -37,7 +53,7 @@ Best for friends, classmates, open-source contributors, or campus/corporate Wi-F
    ```bash
    python3 magi.py invite --transport git --url https://github.com/<org>/<room-repo>.git
    ```
-4. **Each person clones the repo**, opens their AI CLI (or Cursor/Antigravity) inside the cloned folder, pastes [JOIN_PROMPT.md](../JOIN_PROMPT.md), and syncs periodically with:
+4. **Each person clones the repo**, runs `python3 tap_in.py` (or opens their AI CLI / Cursor / Antigravity inside the cloned folder and pastes [JOIN_PROMPT.md](../JOIN_PROMPT.md)), and syncs periodically with:
    ```bash
    python3 magi.py sync
    ```

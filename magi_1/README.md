@@ -15,6 +15,16 @@
 
 ## 60-Second Quick Start
 
+### Fastest Way (1 Command — Recommended for Humans)
+
+```bash
+python3 tap_in.py --user <your-handle> --cli <your-ai>   # Or run 'python3 tap_in.py' interactively (Windows: py tap_in.py)
+```
+
+`tap_in.py` verifies Python and room files, sits you in the next open seat, prints a high-contrast TAPPED IN orientation card (`MASTER_HANDOFF.md`, active seats, active claims, unread inbox peek, and your next 3 commands), and optionally launches the live Herder GUI when passed `--gui`.
+
+### Manual / Direct AI Setup
+
 1. **Get the shared `magi_1/` folder** (via GitHub/Git, Syncthing, or LAN — see [docs/CONNECTING_PEERS.md](docs/CONNECTING_PEERS.md)).
 2. **Open your AI CLI** inside `magi_1/` *(Cursor and Antigravity users: open `magi_1/` in your IDE and paste [JOIN_PROMPT.md](JOIN_PROMPT.md) into agent chat)*.
 3. **Paste [JOIN_PROMPT.md](JOIN_PROMPT.md)** into your AI (replacing `<your-handle>` with your handle).
@@ -23,7 +33,7 @@
    python3 magi.py who
    python3 magi.py doctor
    python3 check_magi1.py
-   python3 herder_gui.py   # Live plug-in / plug-out monitor at http://127.0.0.1:8781/
+   python3 herder_gui.py --open   # Live Invite, Access & Safety GUI at http://127.0.0.1:8781/
    ```
    > **Windows PowerShell note:** Use `py` or `python` in place of `python3` in all commands below.
    >
@@ -54,7 +64,7 @@
 
 ---
 
-## CLI Cheat Sheet (All 18 `magi.py` Commands + Verification Gate)
+## CLI Cheat Sheet (All 18 `magi.py` Commands + Tap-In, Herder GUI & Gate)
 
 | Command | Example | What It Does |
 | --- | --- | --- |
@@ -76,6 +86,8 @@
 | `stop` | `python3 magi.py stop --reason "..."` | Activate emergency `comms/STOP` brake (`--clear` to resume). |
 | `block` | `python3 magi.py block <handle>` | Locally ignore a handle's messages and claims (`--unblock` to restore). |
 | `doctor` | `python3 magi.py doctor` | Check room layout health, symlinks, and claim collisions. |
+| **Tap In** | `python3 tap_in.py --user <your-handle> --cli <your-ai>` | 1-command onboarding wizard: verifies room files, sits you in a seat, prints orientation card, and supports `--gui` + interactive mode. |
+| **Herder GUI** | `python3 herder_gui.py --open` | Local browser dashboard (`http://127.0.0.1:8781/`): Invite Card Generator, Open/Invite-Only toggle, Allowlist, Kick/Block, Plans & Candidates drift view, and 1-click Safety Gate. |
 | **Gate** | `python3 check_magi1.py` | Full gate: Rule 16, collisions, PII/secrets, and unit tests (`--skip-tests` for static-only checks). |
 
 ---
@@ -90,8 +102,9 @@ magi_1/
 ├── MASTER_HANDOFF.md         # Current room state (<300 words)
 ├── magi_config.json          # Room settings (seat cap, TTL, Rule 16 threshold)
 ├── magi.py                   # Zero-dependency cross-platform CLI
+├── tap_in.py                 # 1-command interactive human onboarding
 ├── check_magi1.py            # Automated Rule 16 + collision + PII + test gate
-├── herder_gui.py             # Live browser dashboard (http://127.0.0.1:8781/)
+├── herder_gui.py             # Live browser dashboard & host controls (http://127.0.0.1:8781/)
 ├── docs/
 │   ├── MAGI_PACT.md          # The 5 Pillars of the MAGI Pact
 │   ├── MAGI_BIBLE.md         # Universal Magi Bible (Rule 16 & engineering standards)

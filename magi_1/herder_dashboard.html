@@ -223,6 +223,110 @@
       color: #fee2e2;
       font-weight: 700;
     }
+    .allow-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 14px;
+      border-radius: 12px;
+      background: var(--green-bg);
+      border: 2px solid var(--green);
+      color: #d1fae5;
+      font-weight: 700;
+    }
+    .access-header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 14px;
+      margin-bottom: 16px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+    }
+    .inline-form {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .inline-form input {
+      max-width: 300px;
+    }
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 16px;
+      margin-bottom: 24px;
+    }
+    .work-list {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+    .work-item {
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .work-item:last-child { border-bottom: none; }
+    .checkbox-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      font-size: 0.95rem;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .checkbox-row input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      margin: 0;
+      accent-color: var(--accent);
+      cursor: pointer;
+    }
+    .gate-panel {
+      display: none;
+      background: var(--surface);
+      border: 2px solid var(--border);
+      border-radius: 14px;
+      padding: 18px 20px;
+      margin-bottom: 24px;
+    }
+    .gate-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 12px;
+      align-items: center;
+      margin-top: 10px;
+    }
+    .gate-issues {
+      margin: 12px 0 0;
+      padding-left: 20px;
+      color: var(--red);
+      font-size: 0.95rem;
+    }
+    .cand-files {
+      width: 100%;
+      list-style: none;
+      padding: 6px 0 0 12px;
+      margin: 4px 0 0;
+    }
+    .cand-file-row {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 0;
+      font-size: 0.95rem;
+    }
     .feed {
       background: var(--surface);
       border: 2px solid var(--border);
@@ -241,6 +345,7 @@
       <div class="subtitle">Unlimited seats &middot; Read-only 2s polling &middot; Explicit 2-hour idle reap</div>
     </div>
     <div class="controls">
+      <button type="button" class="primary" onclick="runSafetyGate()">Run Safety Gate</button>
       <button type="button" onclick="triggerReap()">Reap Idle (2h)</button>
       <button type="button" id="stopBtn" class="danger" onclick="toggleStop()">Emergency STOP</button>
     </div>
@@ -250,11 +355,41 @@
     EMERGENCY STOP IS ACTIVE — All mutating Magi commands are paused.
   </div>
 
+  <section id="safetyGatePanel" class="gate-panel" aria-live="polite" aria-label="Safety Gate Results">
+    <div class="action-row">
+      <strong id="gateSummary">Safety Gate Results</strong>
+      <span id="gateOverallBadge" class="badge active">PASS</span>
+    </div>
+    <div id="gateBadges" class="gate-badges"></div>
+    <ul id="gateIssues" class="gate-issues"></ul>
+  </section>
+
   <section class="stats" aria-label="Room summary">
     <div class="stat"><div class="stat-label">Plugged In (Active)</div><div class="stat-value" id="activeCount">0</div></div>
     <div class="stat"><div class="stat-label">Stale / Plugged Out</div><div class="stat-value" id="releasedCount">0</div></div>
     <div class="stat"><div class="stat-label">Active File Claims</div><div class="stat-value" id="claimCount">0</div></div>
     <div class="stat"><div class="stat-label">Idle Law</div><div class="stat-value" id="idleLaw">2h</div></div>
+  </section>
+
+  <h2>Room Access &amp; Allowlist</h2>
+  <section class="panel" aria-label="Room Access and Allowlist">
+    <div class="access-header">
+      <div class="action-row">
+        <span><strong>Room Mode:</strong></span>
+        <span id="roomModeBadge" class="badge active">Open Room</span>
+      </div>
+      <button type="button" id="inviteModeBtn" class="primary" onclick="toggleInviteMode()">Switch to Invite-Only</button>
+    </div>
+    <div class="inline-form">
+      <label for="allowHandleInput">Approve Handle</label>
+      <input id="allowHandleInput" type="text" placeholder="e.g. alex" />
+      <button type="button" class="ok" onclick="approveHandle()">Approve Handle</button>
+      <span id="allowStatus" class="status-msg" role="status" aria-live="polite"></span>
+    </div>
+    <h3>Approved Handles (Allowlist)</h3>
+    <div id="allowlistContainer" class="blocked-list" aria-live="polite">
+      <span class="meta">No handles approved yet.</span>
+    </div>
   </section>
 
   <h2>Invite Manager (1-Click Guest Card)</h2>
@@ -281,8 +416,13 @@
         <input id="inviteNote" type="text" placeholder="e.g. Grab chunk-ui after reading MASTER_HANDOFF.md" />
       </div>
     </div>
+    <label class="checkbox-row" for="inviteAutoAllow">
+      <input id="inviteAutoAllow" type="checkbox" checked />
+      <span>Auto-approve guest in Invite-Only allowlist</span>
+    </label>
     <div class="action-row">
       <button type="button" class="primary" onclick="generateInvite()">Generate &amp; Copy Invite Card</button>
+      <button type="button" class="ok" onclick="copyJoinPromptOnly()">Copy JOIN_PROMPT Only</button>
       <span id="inviteStatus" class="status-msg" role="status" aria-live="polite"></span>
     </div>
 
@@ -306,6 +446,22 @@
   <h2>Live Seats (Plug-In / Plug-Out)</h2>
   <section id="seatGrid" class="grid" aria-live="polite"></section>
 
+  <h2>Active Plans &amp; Close-Work Candidates</h2>
+  <section class="two-col" aria-label="Active Plans and Close-Work Candidates">
+    <div class="panel" style="margin-bottom: 0;">
+      <h3 style="margin-top: 0;">Active Chunk Plans (plans/)</h3>
+      <ul id="plansList" class="work-list" aria-live="polite">
+        <li class="meta">No active plans found.</li>
+      </ul>
+    </div>
+    <div class="panel" style="margin-bottom: 0;">
+      <h3 style="margin-top: 0;">Close-Work Candidates (candidates/)</h3>
+      <ul id="candidatesList" class="work-list" aria-live="polite">
+        <li class="meta">No close-work candidate branches.</li>
+      </ul>
+    </div>
+  </section>
+
   <h2>Blocked Handles</h2>
   <section id="blockedPanel" class="panel" aria-live="polite">
     <div id="blockedList" class="blocked-list">
@@ -318,11 +474,20 @@
 
   <script>
     let stopActive = false;
+    let inviteOnly = false;
     let targetTouched = false;
     let blockedSet = new Set();
+    let latestJoinPrompt = "";
 
     const targetInput = document.getElementById("inviteTarget");
     targetInput.addEventListener("input", () => { targetTouched = true; });
+    const allowInput = document.getElementById("allowHandleInput");
+    allowInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        approveHandle();
+      }
+    });
 
     function esc(value) {
       return String(value ?? "").replace(/[&<>"']/g, c => (
@@ -356,12 +521,30 @@
       }
     }
 
+    async function copyJoinPromptOnly() {
+      const statusEl = document.getElementById("inviteStatus");
+      if (!latestJoinPrompt) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "JOIN_PROMPT is still loading — try again in a moment.";
+        return;
+      }
+      try {
+        await copyText(latestJoinPrompt);
+        statusEl.className = "status-msg";
+        statusEl.textContent = "JOIN_PROMPT copied to clipboard!";
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Copy failed — generate an invite card to copy manually.";
+      }
+    }
+
     async function generateInvite() {
       const statusEl = document.getElementById("inviteStatus");
       const transport = document.getElementById("inviteTransport").value;
       const target = document.getElementById("inviteTarget").value.trim();
       const guest = document.getElementById("inviteGuest").value.trim();
       const note = document.getElementById("inviteNote").value.trim();
+      const autoAllow = document.getElementById("inviteAutoAllow").checked;
 
       statusEl.className = "status-msg";
       statusEl.textContent = "";
@@ -375,7 +558,7 @@
         const res = await fetch("/api/invite", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ transport, target, guest, note })
+          body: JSON.stringify({ transport, target, guest, note, auto_allow: autoAllow })
         });
         const data = await res.json();
         if (!res.ok) {
@@ -383,17 +566,21 @@
           statusEl.textContent = data.error || "Failed to generate invite card.";
           return;
         }
+        if (data.join_prompt) {
+          latestJoinPrompt = data.join_prompt;
+        }
         const outEl = document.getElementById("inviteOutput");
         const box = document.getElementById("inviteCardText");
         box.value = data.invite_card || "";
         outEl.style.display = "block";
+        const autoNote = data.auto_allowed ? " (guest auto-approved in allowlist)" : "";
         try {
           await copyText(box.value);
           statusEl.className = "status-msg";
-          statusEl.textContent = "Invite card generated & copied!";
+          statusEl.textContent = `Invite card generated & copied!${autoNote}`;
         } catch (_) {
           statusEl.className = "status-msg";
-          statusEl.textContent = "Invite card generated. Click Copy to Clipboard below.";
+          statusEl.textContent = `Invite card generated${autoNote}. Click Copy to Clipboard below.`;
         }
         await refresh();
       } catch (err) {
@@ -416,13 +603,181 @@
       }
     }
 
+    async function toggleInviteMode() {
+      const statusEl = document.getElementById("allowStatus");
+      try {
+        const res = await fetch("/api/access_mode", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ invite_only: !inviteOnly })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Failed to update room mode.";
+          return;
+        }
+        statusEl.className = "status-msg";
+        statusEl.textContent = data.invite_only
+          ? "Room switched to Invite-Only."
+          : "Room switched to Open Room.";
+        await refresh();
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Error contacting local Herder server.";
+      }
+    }
+
+    async function approveHandle() {
+      const inputEl = document.getElementById("allowHandleInput");
+      const statusEl = document.getElementById("allowStatus");
+      const handle = inputEl.value.trim();
+      if (!handle) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Enter a handle to approve.";
+        return;
+      }
+      try {
+        const res = await fetch("/api/allow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ handle, remove: false })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Invalid handle.";
+          return;
+        }
+        inputEl.value = "";
+        statusEl.className = "status-msg";
+        statusEl.textContent = `Approved ${handle}.`;
+        await refresh();
+      } catch (err) {
+        statusEl.className = "status-msg err";
+        statusEl.textContent = "Error contacting local Herder server.";
+      }
+    }
+
+    async function removeAllowHandle(handle) {
+      if (!handle) return;
+      const statusEl = document.getElementById("allowStatus");
+      try {
+        const res = await fetch("/api/allow", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ handle, remove: true })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          statusEl.className = "status-msg err";
+          statusEl.textContent = data.error || "Failed to remove handle.";
+          return;
+        }
+        statusEl.className = "status-msg";
+        statusEl.textContent = `Removed ${handle} from allowlist.`;
+        await refresh();
+      } catch (err) {
+        console.error("Allowlist remove failed:", err);
+      }
+    }
+
+    async function kickSeat(seatId) {
+      if (!seatId) return;
+      try {
+        await fetch("/api/kick", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ seat_id: seatId, reason: "kicked_by_host", block: false })
+        });
+        await refresh();
+      } catch (err) {
+        console.error("Kick seat failed:", err);
+      }
+    }
+
+    async function runSafetyGate() {
+      const panel = document.getElementById("safetyGatePanel");
+      const summaryEl = document.getElementById("gateSummary");
+      const overallEl = document.getElementById("gateOverallBadge");
+      const badgesEl = document.getElementById("gateBadges");
+      const issuesEl = document.getElementById("gateIssues");
+
+      panel.style.display = "block";
+      summaryEl.textContent = "Running Safety Gate...";
+      overallEl.textContent = "RUNNING";
+      overallEl.className = "badge warn";
+      badgesEl.innerHTML = "";
+      issuesEl.innerHTML = "";
+
+      try {
+        const res = await fetch("/api/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({})
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          summaryEl.textContent = "Safety Gate Error";
+          overallEl.textContent = "ERROR";
+          overallEl.className = "badge stale";
+          issuesEl.innerHTML = `<li>${esc(data.error || "Failed to execute safety gate.")}</li>`;
+          return;
+        }
+        const ok = Boolean(data.ok);
+        const gates = data.gates || {};
+        const gateMeta = [
+          ["rule16", "Rule 16"],
+          ["claims", "Claim Collisions"],
+          ["handoff", "Handoff Budget"],
+          ["pii", "PII & Secrets"]
+        ];
+        summaryEl.textContent = ok
+          ? "Safety Gate Passed (All 4 Checks Clean)"
+          : "Safety Gate Detected Issues";
+        overallEl.textContent = ok ? "ALL PASS" : "ISSUES FOUND";
+        overallEl.className = `badge ${ok ? "active" : "stale"}`;
+
+        badgesEl.innerHTML = gateMeta.map(([key, label]) => {
+          const list = Array.isArray(gates[key]) ? gates[key] : [];
+          const pass = list.length === 0;
+          return `<span class="badge ${pass ? "active" : "stale"}">${esc(label)}: ${pass ? "PASS" : `FAIL (${list.length})`}</span>`;
+        }).join("");
+
+        const allIssues = [];
+        for (const [key, label] of gateMeta) {
+          const list = Array.isArray(gates[key]) ? gates[key] : [];
+          for (const item of list) {
+            allIssues.push(`[${label}] ${item}`);
+          }
+        }
+        issuesEl.innerHTML = allIssues.map(msg => `<li>${esc(msg)}</li>`).join("");
+      } catch (err) {
+        summaryEl.textContent = "Safety Gate Error";
+        overallEl.textContent = "ERROR";
+        overallEl.className = "badge stale";
+        issuesEl.innerHTML = "<li>Error contacting local Herder server.</li>";
+      }
+    }
+
+    function formatBytes(bytes) {
+      const n = Number(bytes) || 0;
+      if (n < 1024) return `${n} B`;
+      return `${(n / 1024).toFixed(1)} KiB`;
+    }
+
     async function refresh() {
       try {
         const res = await fetch("/api/state", { cache: "no-store" });
         const data = await res.json();
         stopActive = Boolean(data.stop_active);
+        inviteOnly = Boolean(data.invite_only);
         const blockedHandles = Array.isArray(data.blocked_handles) ? data.blocked_handles : [];
         blockedSet = new Set(blockedHandles.map(h => String(h).toLowerCase()));
+        const allowlist = Array.isArray(data.allowlist) ? data.allowlist : [];
+        if (typeof data.join_prompt === "string" && data.join_prompt) {
+          latestJoinPrompt = data.join_prompt;
+        }
 
         if (!targetTouched && !targetInput.value && data.default_repo_url) {
           targetInput.value = data.default_repo_url;
@@ -432,6 +787,25 @@
         const stopBtn = document.getElementById("stopBtn");
         stopBtn.textContent = stopActive ? "Resume Room (Clear STOP)" : "Emergency STOP";
         stopBtn.className = stopActive ? "ok" : "danger";
+
+        const modeBadge = document.getElementById("roomModeBadge");
+        const modeBtn = document.getElementById("inviteModeBtn");
+        modeBadge.textContent = inviteOnly ? "Invite-Only" : "Open Room";
+        modeBadge.className = `badge ${inviteOnly ? "warn" : "active"}`;
+        modeBtn.textContent = inviteOnly ? "Switch to Open Room" : "Switch to Invite-Only";
+        modeBtn.className = inviteOnly ? "ok" : "primary";
+
+        const allowEl = document.getElementById("allowlistContainer");
+        if (!allowlist.length) {
+          allowEl.innerHTML = '<span class="meta">No handles approved yet.</span>';
+        } else {
+          allowEl.innerHTML = allowlist.map(h => `
+            <span class="allow-chip">
+              <span>${esc(h)}</span>
+              <button type="button" class="small danger" aria-label="Remove ${esc(h)} from allowlist" data-handle="${esc(h)}" onclick="removeAllowHandle(this.dataset.handle)">&times;</button>
+            </span>
+          `).join("");
+        }
 
         document.getElementById("activeCount").textContent = data.active_count ?? 0;
         const staleCount = data.stale_count ?? 0;
@@ -480,6 +854,9 @@
             const claimsHtml = (s.claims || []).length
               ? '<ul class="claims-list">' + s.claims.map(c => `<li><code>${esc(c.path)}</code> (${esc(c.chunk || "chunk")})</li>`).join("") + '</ul>'
               : '<div class="meta">No active file claims.</div>';
+            const kickBtn = (isActive || isStale)
+              ? `<button type="button" class="small danger" data-seat-id="${esc(s.seat_id)}" onclick="kickSeat(this.dataset.seatId)">Kick</button>`
+              : "";
             const blockBtn = seatHandle
               ? `<button type="button" class="small ${isBlocked ? "ok" : "danger"}" data-handle="${esc(seatHandle)}" data-unblock="${isBlocked ? "true" : "false"}" onclick="toggleBlock(this.dataset.handle, this.dataset.unblock === 'true')">${isBlocked ? "Unblock" : "Block"} ${esc(seatHandle)}</button>`
               : "";
@@ -494,8 +871,45 @@
                   <div class="meta">${timerText}</div>
                   ${claimsHtml}
                 </div>
-                <div class="card-actions">${blockBtn}</div>
+                <div class="card-actions">${kickBtn}${blockBtn}</div>
               </article>
+            `;
+          }).join("");
+        }
+
+        const plansEl = document.getElementById("plansList");
+        const plans = Array.isArray(data.plans) ? data.plans : [];
+        if (!plans.length) {
+          plansEl.innerHTML = '<li class="meta">No active plans found.</li>';
+        } else {
+          plansEl.innerHTML = plans.map(p => `
+            <li class="work-item">
+              <div><strong>${esc(p.chunk_id)}</strong> &middot; <code>${esc(p.file || p.path)}</code></div>
+              <span class="ts">${esc(p.modified || formatBytes(p.size_bytes))}</span>
+            </li>
+          `).join("");
+        }
+
+        const candEl = document.getElementById("candidatesList");
+        const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+        if (!candidates.length) {
+          candEl.innerHTML = '<li class="meta">No close-work candidate branches.</li>';
+        } else {
+          candEl.innerHTML = candidates.map(c => {
+            const files = Array.isArray(c.files) ? c.files : [];
+            const filesHtml = files.length
+              ? '<ul class="cand-files">' + files.map(f => `
+                  <li class="cand-file-row">
+                    <code>${esc(f.path)}</code>
+                    <span class="badge ${f.drifted ? "warn" : "active"}">${f.drifted ? "Base File Drifted" : "In Sync"}</span>
+                  </li>
+                `).join("") + '</ul>'
+              : '<div class="meta">No tracked base hashes.</div>';
+            return `
+              <li class="work-item">
+                <div><strong>${esc(c.seat_id)}</strong> / <strong>${esc(c.chunk_id)}</strong></div>
+                ${filesHtml}
+              </li>
             `;
           }).join("");
         }

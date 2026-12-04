@@ -7,13 +7,18 @@
 # LAST MODIFIED: 2026-12-04
 # PURPOSE:       Deterministic stdlib unittest suite verifying the MAGI_1
 #                Herder GUI loopback server: read-only /api/state on stale
-#                seats, display sanitization, POST /api/invite card generation
-#                and local history persistence, POST /api/block and unblock,
-#                symlink-safe POST /api/stop, POST /api/reap, and loopback
-#                CSRF Origin/Host + 64 KiB body-size guards.
+#                seats, plans & candidates drift detection, display
+#                sanitization, POST /api/invite card generation with
+#                auto-allow, POST /api/access_mode, POST /api/allow,
+#                POST /api/kick (with & without block), POST /api/check safety
+#                gate, POST /api/block and unblock, symlink-safe POST /api/stop,
+#                POST /api/reap, and loopback CSRF Origin/Host + 64 KiB guards.
 #
 # CHANGE HISTORY:
 #   2026-12-04  Magi 2  Initial Herder GUI test suite conforming to Rule 16.
+#   2026-12-04  Magi 2  Added tests for /api/access_mode, /api/allow, invite
+#                       auto-allow, /api/kick, /api/check, plans, and
+#                       candidate BASE_SHA256 drift detection.
 # ==============================================================================
 
 """Deterministic HTTP and unit tests for magi_1/herder_gui.py."""
@@ -65,6 +70,7 @@ class TestHerderGui(unittest.TestCase):
             magi.LOCAL_DIR,
             magi.STOP_FILE,
             magi.BLOCKED_FILE,
+            magi.ALLOWLIST_FILE,
             magi.CONFIG_FILE,
         )
 
@@ -79,6 +85,7 @@ class TestHerderGui(unittest.TestCase):
         magi.LOCAL_DIR = self.root / ".magi_local"
         magi.STOP_FILE = magi.COMMS_DIR / "STOP"
         magi.BLOCKED_FILE = magi.COMMS_DIR / "BLOCKED.txt"
+        magi.ALLOWLIST_FILE = magi.COMMS_DIR / "ALLOWLIST.txt"
         magi.CONFIG_FILE = self.root / "magi_config.json"
         magi.ensure_layout()
 
@@ -109,6 +116,7 @@ class TestHerderGui(unittest.TestCase):
             magi.LOCAL_DIR,
             magi.STOP_FILE,
             magi.BLOCKED_FILE,
+            magi.ALLOWLIST_FILE,
             magi.CONFIG_FILE,
         ) = self._orig_paths
 
@@ -350,6 +358,256 @@ class TestHerderGui(unittest.TestCase):
         raw = "https://alice:placeholder_pass@example.com/org/magi-room.git"
         cleaned = herder_gui.sanitize_repo_url(raw)
         self.assertEqual(cleaned, "https://example.com/org/magi-room.git")
+
+    def test_post_access_mode_toggles_invite_only_config(self) -> None:
+        """Verify POST /api/access_mode updates magi_config.json and /api/state.
+
+        Confirms atomic persistence of invite_only in magi_config.json,
+        propagation into the read-only /api/state snapshot, and fail-closed
+        rejection of non-boolean payloads.
+        """
+        # Step 1: Enable invite-only mode and verify response, config, and /api/state.
+        status, data = self._request(
+            "POST", "/api/access_mode", payload={"invite_only": True}
+        )
+        # Confirm HTTP 200 and persisted boolean flag on disk and in /api/state.
+        self.assertEqual(status, 200)
+        self.assertTrue(data["invite_only"])
+        self.assertTrue(magi.load_config().get("invite_only"))
+        _, state_on = self._request("GET", "/api/state")
+        self.assertTrue(state_on["invite_only"])
+
+        # Step 2: Disable invite-only mode and confirm open room restored.
+        status2, data2 = self._request(
+            "POST", "/api/access_mode", payload={"invite_only": False}
+        )
+        # Verify open-room state is persisted back to magi_config.json.
+        self.assertEqual(status2, 200)
+        self.assertFalse(data2["invite_only"])
+        self.assertFalse(magi.load_config().get("invite_only"))
+
+        # Step 3: Non-boolean invite_only payload must fail closed with 400.
+        bad_status, _ = self._request(
+            "POST", "/api/access_mode", payload={"invite_only": "yes"}
+        )
+        self.assertEqual(bad_status, 400)
+
+    def test_post_allow_adds_and_removes_handles(self) -> None:
+        """Verify POST /api/allow adds and removes handles in comms/ALLOWLIST.txt.
+
+        Confirms slug normalization, atomic allowlist persistence, visibility
+        in /api/state, and clean removal.
+        """
+        # Step 1: Approve a mixed-case handle and confirm slug normalization.
+        status, data = self._request(
+            "POST", "/api/allow", payload={"handle": "Alice_01", "remove": False}
+        )
+        # Verify the normalized handle appears in the response, disk file, and state.
+        self.assertEqual(status, 200)
+        self.assertEqual(data["allowlist"], ["alice_01"])
+        self.assertIn("alice_01", magi.load_allowlist_handles())
+        _, state = self._request("GET", "/api/state")
+        self.assertEqual(state["allowlist"], ["alice_01"])
+
+        # Step 2: Remove the handle and verify allowlist becomes empty.
+        status2, data2 = self._request(
+            "POST", "/api/allow", payload={"handle": "alice_01", "remove": True}
+        )
+        # Confirm removal is reflected both in JSON response and ALLOWLIST.txt.
+        self.assertEqual(status2, 200)
+        self.assertEqual(data2["allowlist"], [])
+        self.assertNotIn("alice_01", magi.load_allowlist_handles())
+
+    def test_post_invite_auto_allows_guest_in_invite_only_mode(self) -> None:
+        """Verify POST /api/invite auto-approves guests when invite_only is enabled.
+
+        Tests both the default auto-allow behavior in invite-only rooms and
+        explicit auto_allow=False opt-out for a second guest.
+        """
+        # Step 1: Enable invite-only mode first via /api/access_mode.
+        status_mode, _ = self._request(
+            "POST", "/api/access_mode", payload={"invite_only": True}
+        )
+        self.assertEqual(status_mode, 200)
+
+        # Step 2: Generate an invite without explicit auto_allow (defaults True in invite-only).
+        status, data = self._request(
+            "POST",
+            "/api/invite",
+            payload={
+                "transport": "github",
+                "target": "https://github.com/example/magi-room.git",
+                "guest": "alex",
+            },
+        )
+        # Confirm guest handle was automatically added to comms/ALLOWLIST.txt.
+        self.assertEqual(status, 200)
+        self.assertTrue(data["auto_allowed"])
+        self.assertIn("alex", data["allowlist"])
+        self.assertIn("alex", magi.load_allowlist_handles())
+
+        # Step 3: Explicit auto_allow=False must not add the new guest to ALLOWLIST.txt.
+        status2, data2 = self._request(
+            "POST",
+            "/api/invite",
+            payload={
+                "transport": "lan",
+                "target": "/srv/magi_1",
+                "guest": "bob",
+                "auto_allow": False,
+            },
+        )
+        # Verify bob was excluded from the allowlist while invite still succeeded.
+        self.assertEqual(status2, 200)
+        self.assertFalse(data2["auto_allowed"])
+        self.assertNotIn("bob", data2["allowlist"])
+        self.assertNotIn("bob", magi.load_allowlist_handles())
+
+    def test_post_kick_releases_seat_and_optional_block(self) -> None:
+        """Verify POST /api/kick releases seat, clears claims, and honors block flag.
+
+        Confirms seat-level kick with block=False leaves the handle unblocked,
+        block=True adds the handle to comms/BLOCKED.txt, and path-traversal
+        seat IDs fail closed with HTTP 400.
+        """
+        # Step 1: Seed two active seats with non-expired claims on disk.
+        future_exp = magi.utc_iso(magi.utc_now() + timedelta(hours=1))
+        for seat_id, handle in (("peer-1", "peer"), ("trouble-1", "trouble")):
+            self._seed_stale_seat(seat_id, handle, hours_ago=0)
+            magi.atomic_write_json(
+                magi.SEATS_DIR / seat_id / "claims.json",
+                {
+                    "seat_id": seat_id,
+                    "claims": [
+                        {
+                            "path": f"workspace/{seat_id}.py",
+                            "chunk": "demo",
+                            "claimed_at": magi.utc_iso(),
+                            "expires_at": future_exp,
+                        }
+                    ],
+                },
+            )
+
+        # Step 2: Kick peer-1 with block=False; seat released, claims cleared, not blocked.
+        status1, data1 = self._request(
+            "POST",
+            "/api/kick",
+            payload={"seat_id": "peer-1", "reason": "done_early", "block": False},
+        )
+        # Confirm presence.json is released with custom reason and claims.json is empty.
+        self.assertEqual(status1, 200)
+        self.assertEqual(data1, {"kicked": "peer-1", "blocked": False})
+        p1 = json.loads((magi.SEATS_DIR / "peer-1" / "presence.json").read_text(encoding="utf-8"))
+        c1 = json.loads((magi.SEATS_DIR / "peer-1" / "claims.json").read_text(encoding="utf-8"))
+        self.assertEqual(p1["status"], "released")
+        self.assertEqual(p1["release_reason"], "done_early")
+        self.assertEqual(c1["claims"], [])
+        self.assertNotIn("peer", magi.load_blocked_handles())
+
+        # Step 3: Kick trouble-1 with block=True; seat released, claims cleared, and blocked.
+        status2, data2 = self._request(
+            "POST",
+            "/api/kick",
+            payload={"seat_id": "trouble-1", "reason": "spam", "block": True},
+        )
+        # Verify trouble-1 is released, claims cleared, and handle added to BLOCKED.txt.
+        self.assertEqual(status2, 200)
+        self.assertEqual(data2, {"kicked": "trouble-1", "blocked": True})
+        p2 = json.loads((magi.SEATS_DIR / "trouble-1" / "presence.json").read_text(encoding="utf-8"))
+        c2 = json.loads((magi.SEATS_DIR / "trouble-1" / "claims.json").read_text(encoding="utf-8"))
+        self.assertEqual(p2["status"], "released")
+        self.assertEqual(c2["claims"], [])
+        self.assertIn("trouble", magi.load_blocked_handles())
+
+        # Step 4: Invalid seat_id with traversal must be rejected with 400.
+        bad_status, _ = self._request(
+            "POST", "/api/kick", payload={"seat_id": "../evil", "block": False}
+        )
+        self.assertEqual(bad_status, 400)
+
+    def test_post_check_runs_all_four_safety_gates_clean(self) -> None:
+        """Verify POST /api/check returns ok=True and all 4 clean gates on a valid room.
+
+        Confirms structured JSON output containing rule16, claims, handoff,
+        and pii buckets with zero findings on a clean isolated room.
+        """
+        # Step 1: Invoke POST /api/check against the clean isolated temp room.
+        status, data = self._request("POST", "/api/check", payload={})
+        # Step 2: Confirm overall ok=True and all four gate arrays are empty.
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        gates = data["gates"]
+        self.assertEqual(gates["rule16"], [])
+        self.assertEqual(gates["claims"], [])
+        self.assertEqual(gates["handoff"], [])
+        self.assertEqual(gates["pii"], [])
+
+    def test_state_includes_plans_and_candidate_drift_detection(self) -> None:
+        """Verify /api/state lists plans (excluding template) and detects candidate drift.
+
+        Seeds a plan file alongside TEMPLATE_CHUNK_SPEC.md and a staged
+        candidate with BASE_SHA256.json, verifying In Sync before live edits
+        and drifted=True after the live file changes.
+        """
+        # Step 1: Seed TEMPLATE_CHUNK_SPEC.md (must be excluded) and a real chunk plan.
+        magi.atomic_write_text(
+            magi.PLANS_DIR / "TEMPLATE_CHUNK_SPEC.md", "# Template\n", root=magi.ROOT_DIR
+        )
+        magi.atomic_write_text(
+            magi.PLANS_DIR / "ui-refresh.md", "# Chunk Plan: ui-refresh\n", root=magi.ROOT_DIR
+        )
+
+        # Step 2: Seed a live workspace file and a matching candidate BASE_SHA256.json.
+        live_file = magi.WORKSPACE_DIR / "app.txt"
+        magi.atomic_write_text(live_file, "version 1\n", root=magi.ROOT_DIR)
+        base_hash = magi.sha256_file(live_file)
+        cand_dir = magi.CANDIDATES_DIR / "alex-1" / "ui-refresh"
+        cand_dir.mkdir(parents=True, exist_ok=True)
+        magi.atomic_write_json(
+            cand_dir / "BASE_SHA256.json",
+            {
+                "seat_id": "alex-1",
+                "chunk_id": "ui-refresh",
+                "files": {
+                    "workspace/app.txt": {
+                        "base_sha256": base_hash,
+                        "copied_at": magi.utc_iso(),
+                    }
+                },
+            },
+        )
+
+        # Step 3: Poll /api/state and confirm plan listed (no template) and candidate In Sync.
+        status, snap = self._request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        # Confirm TEMPLATE_CHUNK_SPEC.md is excluded and plan metadata is populated.
+        self.assertEqual(len(snap["plans"]), 1)
+        self.assertEqual(snap["plans"][0]["chunk_id"], "ui-refresh")
+        self.assertEqual(snap["plans"][0]["file"], "plans/ui-refresh.md")
+        self.assertTrue(snap["plans"][0]["modified"])
+
+        # Confirm candidate entry reports matching SHA-256 hashes and drifted=False.
+        self.assertEqual(len(snap["candidates"]), 1)
+        cand = snap["candidates"][0]
+        self.assertEqual(cand["seat_id"], "alex-1")
+        self.assertEqual(cand["chunk_id"], "ui-refresh")
+        self.assertEqual(len(cand["files"]), 1)
+        self.assertEqual(cand["files"][0]["path"], "workspace/app.txt")
+        self.assertEqual(cand["files"][0]["base_sha256"], base_hash)
+        self.assertEqual(cand["files"][0]["live_sha256"], base_hash)
+        self.assertFalse(cand["files"][0]["drifted"])
+
+        # Step 4: Modify live file and confirm /api/state flags drifted=True.
+        magi.atomic_write_text(live_file, "version 2 changed\n", root=magi.ROOT_DIR)
+        new_hash = magi.sha256_file(live_file)
+        status2, snap2 = self._request("GET", "/api/state")
+        # Confirm base_sha256 stays unchanged while live_sha256 updates and drifted=True.
+        self.assertEqual(status2, 200)
+        file_entry = snap2["candidates"][0]["files"][0]
+        self.assertEqual(file_entry["base_sha256"], base_hash)
+        self.assertEqual(file_entry["live_sha256"], new_hash)
+        self.assertTrue(file_entry["drifted"])
 
 
 if __name__ == "__main__":

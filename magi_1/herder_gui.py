@@ -7,15 +7,22 @@
 # LAST MODIFIED: 2026-12-04
 # PURPOSE:       Zero-dependency, loopback-only (127.0.0.1) live web dashboard
 #                for MAGI_1 rooms. Serves herder_dashboard.html, provides a
-#                strictly read-only /api/state snapshot, enforces loopback CSRF
+#                strictly read-only /api/state snapshot (seats, claims, plans,
+#                candidates, allowlist, invite mode), enforces loopback CSRF
 #                and body-size guards, and exposes one-click Reap, symlink-safe
-#                Emergency STOP, Invite Card generation, and Handle Block/Unblock.
+#                Emergency STOP, Invite Card generation, Invite-Only mode,
+#                Allowlist management, Kick & Block, and Handle Block/Unblock.
 #
 # CHANGE HISTORY:
 #   2026-12-03  Magi 2  Initial MAGI_1 live Herder GUI conforming to Rule 16.
 #   2026-12-04  Magi 2  Made /api/state strictly read-only, added loopback CSRF
 #                       and 64 KiB body-size guards, symlink-safe /api/stop,
 #                       /api/invite generator, and /api/block handle manager.
+#   2026-12-04  Magi 2  Added invite-only mode, allowlist & kick endpoints,
+#                       read-only plans/candidates discovery, and --open flag.
+#   2026-12-04  Magi 2  Added /api/access_mode, seat-level /api/kick, auto-allow
+#                       on /api/invite, BASE_SHA256 drift detection, and
+#                       in-process /api/check safety gate.
 # ==============================================================================
 
 """Live loopback Herder GUI for MAGI_1 rooms (stdlib-only)."""
@@ -27,18 +34,21 @@ import json
 import secrets
 import subprocess
 import sys
+import webbrowser
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit, urlunsplit
 
-# Ensure local magi.py is importable regardless of current working directory.
+# Ensure local magi.py and check_magi1.py are importable from any directory.
 ROOT_DIR: Path = Path(__file__).resolve().parent
 DASHBOARD_FILE: Path = ROOT_DIR / "herder_dashboard.html"
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
+import check_magi1  # noqa: E402
 import magi  # noqa: E402
 
 # Hard cap on POST request payloads (64 KiB) to prevent memory exhaustion.
@@ -360,6 +370,315 @@ def update_blocked_handle(raw_handle: str, unblock: bool = False) -> List[str]:
     return sorted_blocked
 
 
+def update_invite_mode(invite_only: bool) -> bool:
+    """Toggle invite_only mode in magi_config.json atomically.
+
+    Args:
+        invite_only: True to require allowlisted handles, False for open room.
+
+    Returns:
+        bool: Persisted invite_only boolean value.
+    """
+    # Step 1: Ensure canonical room directories and load current configuration.
+    magi.ensure_layout()
+    config = magi.load_config()
+    # Step 2: Update the invite_only flag and persist atomically to disk.
+    config["invite_only"] = bool(invite_only)
+    magi.atomic_write_json(magi.CONFIG_FILE, config)
+    return bool(config["invite_only"])
+
+
+def update_allowlist_handle(raw_handle: str, remove: bool = False) -> List[str]:
+    """Add or remove a validated handle in comms/ALLOWLIST.txt atomically.
+
+    Args:
+        raw_handle: Handle string to approve or remove from the allowlist.
+        remove: If True, remove handle from allowlist; otherwise add it.
+
+    Returns:
+        List[str]: Updated sorted list of approved handles.
+
+    Raises:
+        ValueError: If raw_handle fails strict slug validation.
+    """
+    # Step 1: Validate handle slug before touching disk.
+    try:
+        handle = magi.sanitize_slug(raw_handle, "handle")
+    except SystemExit as exc:
+        raise ValueError(str(exc)) from exc
+
+    # Step 2: Update the allowlist set and persist via magi.save_allowlist_handles.
+    allowlist = magi.load_allowlist_handles()
+    if remove:
+        allowlist.discard(handle)
+    else:
+        allowlist.add(handle)
+    magi.save_allowlist_handles(allowlist)
+    return sorted(allowlist)
+
+
+def kick_room_handle(
+    raw_handle: str, block_after: bool = True
+) -> Tuple[List[str], bool]:
+    """Force-release active seats for a handle and optionally block them.
+
+    Args:
+        raw_handle: Handle string to kick from active seats.
+        block_after: If True, also add handle to comms/BLOCKED.txt.
+
+    Returns:
+        Tuple[List[str], bool]: (kicked_seat_ids, blocked_flag).
+
+    Raises:
+        ValueError: If raw_handle fails strict slug validation.
+    """
+    # Step 1: Validate handle slug and ensure layout before mutating seats.
+    try:
+        handle = magi.sanitize_slug(raw_handle, "handle")
+    except SystemExit as exc:
+        raise ValueError(str(exc)) from exc
+
+    magi.ensure_layout()
+    # Step 2: Delegate seat release and optional blocking to magi.kick_handle.
+    block_flag = bool(block_after)
+    kicked = magi.kick_handle(handle, block_after=block_flag)
+    return kicked, block_flag
+
+
+def kick_seat(
+    seat_id: str, reason: str = "", block: bool = False
+) -> Dict[str, Any]:
+    """Force-release a single seat, clear its claims, and optionally block handle.
+
+    Args:
+        seat_id: Target seat identifier validated against magi.SAFE_SLUG_RE.
+        reason: Optional short reason recorded on presence.json.
+        block: If True, also add the seat's handle to comms/BLOCKED.txt.
+
+    Returns:
+        Dict[str, Any]: Summary containing {"kicked": seat_id, "blocked": bool}.
+
+    Raises:
+        ValueError: If seat_id is invalid or the seat does not exist.
+    """
+    # Step 1: Validate seat_id strictly against SAFE_SLUG_RE to prevent traversal.
+    clean_seat = str(seat_id or "").strip()
+    if not clean_seat or not magi.SAFE_SLUG_RE.match(clean_seat):
+        raise ValueError(
+            f"Invalid seat_id '{seat_id}'. Use 1-32 lowercase letters, digits, '-' or '_'."
+        )
+
+    magi.ensure_layout()
+    seat_dir = magi.SEATS_DIR / clean_seat
+    presence_path = seat_dir / "presence.json"
+    claims_path = seat_dir / "claims.json"
+    magi.assert_no_symlink_in_chain(presence_path, magi.ROOT_DIR)
+    magi.assert_no_symlink_in_chain(claims_path, magi.ROOT_DIR)
+
+    presence = magi.read_json_safe(presence_path)
+    if not isinstance(presence, dict):
+        raise ValueError(f"Seat '{clean_seat}' not found.")
+
+    # Step 2: Mark the seat released and clear its claims.json atomically.
+    clean_reason = (
+        magi.sanitize_display_text(reason or "", max_chars=128).strip()
+        or "kicked_by_host"
+    )
+    presence["status"] = "released"
+    presence["released_at"] = magi.utc_iso()
+    presence["release_reason"] = clean_reason
+    magi.atomic_write_json(presence_path, presence)
+    magi.atomic_write_json(claims_path, {"seat_id": clean_seat, "claims": []})
+
+    # Step 3: Optionally add the seat's handle to comms/BLOCKED.txt.
+    did_block = False
+    if block:
+        raw_handle = (
+            str(presence.get("handle", "")).strip() or magi.seat_prefix_of(clean_seat)
+        )
+        if raw_handle:
+            update_blocked_handle(raw_handle, unblock=False)
+            did_block = True
+
+    return {"kicked": clean_seat, "blocked": did_block}
+
+
+def run_safety_gate() -> Dict[str, Any]:
+    """Execute the 4 static/protocol MAGI_1 safety gates in-process (--skip-tests).
+
+    Aligns check_magi1.ROOT_DIR with magi.ROOT_DIR for the duration of the
+    audit so isolated rooms and unit tests evaluate the active room root.
+
+    Returns:
+        Dict[str, Any]: Structured gate report with overall 'ok' and 'gates' dict.
+    """
+    # Step 1: Capture original check_magi1 root so we always restore it cleanly.
+    orig_root = check_magi1.ROOT_DIR
+    try:
+        # Step 2: Point check_magi1 at the active room root and run all 4 gates.
+        check_magi1.ROOT_DIR = magi.ROOT_DIR
+        gates: Dict[str, List[str]] = {
+            # Audit Rule 16 comment density and 4-line headers.
+            "rule16": check_magi1.check_rule16_all(),
+            # Audit cross-seat case-insensitive file claim collisions.
+            "claims": check_magi1.check_claim_collisions(),
+            # Audit MASTER_HANDOFF.md word budget compliance.
+            "handoff": check_magi1.check_handoff_budget(),
+            # Audit repository files for PII and secret leakage.
+            "pii": check_magi1.check_pii_and_secrets(),
+        }
+    finally:
+        # Step 3: Always restore check_magi1.ROOT_DIR even if a gate raises.
+        check_magi1.ROOT_DIR = orig_root
+    # Compute overall pass status across all four static/protocol gates.
+    ok = all(len(issues) == 0 for issues in gates.values())
+    return {"ok": ok, "gates": gates}
+
+
+def _collect_plans() -> List[Dict[str, Any]]:
+    """Collect active markdown chunk plans from plans/ without mutating disk.
+
+    Skips TEMPLATE_CHUNK_SPEC.md, non-markdown files, and any symlinks to
+    prevent symlink traversal or unintended file disclosure.
+
+    Returns:
+        List[Dict[str, Any]]: Sorted list of plan metadata dictionaries.
+    """
+    # Step 1: Fail closed if plans/ does not exist or is itself a symlink.
+    if not magi.PLANS_DIR.exists() or magi.PLANS_DIR.is_symlink():
+        return []
+    try:
+        entries = sorted(magi.PLANS_DIR.iterdir(), key=lambda p: p.name.lower())
+    except OSError:
+        return []
+
+    # Step 2: Filter regular *.md files and extract sanitized metadata.
+    plans: List[Dict[str, Any]] = []
+    for entry in entries:
+        # Skip symlinks and directories so synced links cannot escape plans/.
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        # Ignore non-markdown files and the static chunk specification template.
+        if entry.suffix.lower() != ".md" or entry.name == "TEMPLATE_CHUNK_SPEC.md":
+            continue
+        try:
+            # Read size and UTC modification timestamp without mutating the file.
+            st = entry.stat()
+            size_bytes = int(st.st_size)
+            modified = magi.utc_iso(
+                datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
+            )
+        except OSError:
+            continue
+        # Sanitize display fields before exposing plan metadata in /api/state.
+        rel_file = magi.sanitize_display_text(f"plans/{entry.name}", max_chars=256)
+        plans.append(
+            {
+                "chunk_id": magi.sanitize_display_text(entry.stem, max_chars=128),
+                "file": rel_file,
+                "path": rel_file,
+                "modified": modified,
+                "size_bytes": size_bytes,
+            }
+        )
+    return plans
+
+
+def _collect_candidates() -> List[Dict[str, Any]]:
+    """Collect close-work candidates from candidates/<seat>/<chunk>/BASE_SHA256.json.
+
+    Skips symlinks at every level and compares each recorded base_sha256 against
+    the current live file hash to flag base-file drift.
+
+    Returns:
+        List[Dict[str, Any]]: Sorted list of candidate descriptors with drift info.
+    """
+    # Step 1: Fail closed if candidates/ does not exist or is a symlink.
+    if not magi.CANDIDATES_DIR.exists() or magi.CANDIDATES_DIR.is_symlink():
+        return []
+    try:
+        seat_dirs = sorted(
+            magi.CANDIDATES_DIR.iterdir(), key=lambda p: p.name.lower()
+        )
+    except OSError:
+        return []
+
+    # Step 2: Walk non-symlink seat and chunk subdirectories safely.
+    candidates: List[Dict[str, Any]] = []
+    for seat_dir in seat_dirs:
+        # Reject symlinked or non-directory entries at the seat level.
+        if seat_dir.is_symlink() or not seat_dir.is_dir():
+            continue
+        try:
+            chunk_dirs = sorted(seat_dir.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for chunk_dir in chunk_dirs:
+            # Reject symlinked or non-directory entries at the chunk level.
+            if chunk_dir.is_symlink() or not chunk_dir.is_dir():
+                continue
+            # Require a regular BASE_SHA256.json manifest inside each candidate.
+            meta_path = chunk_dir / "BASE_SHA256.json"
+            if meta_path.is_symlink() or not meta_path.exists():
+                continue
+            # Parse manifest safely and skip malformed or non-mapping payloads.
+            meta = magi.read_json_safe(meta_path)
+            if not isinstance(meta, dict) or not isinstance(meta.get("files"), dict):
+                continue
+
+            # Step 3: Compare each tracked candidate file against the live file hash.
+            files_out: List[Dict[str, Any]] = []
+            for raw_rel, info in sorted(meta["files"].items()):
+                base_sha = (
+                    magi.sanitize_display_text(
+                        info.get("base_sha256", ""), max_chars=128
+                    )
+                    if isinstance(info, dict)
+                    else ""
+                )
+                live_sha = ""
+                drifted = True
+                safe_path = magi.sanitize_display_text(raw_rel, max_chars=512)
+                try:
+                    norm_rel = magi.normalize_rel_path(str(raw_rel))
+                    safe_path = magi.sanitize_display_text(norm_rel, max_chars=512)
+                    live_path = magi.ROOT_DIR / norm_rel
+                    magi.assert_no_symlink_in_chain(live_path, magi.ROOT_DIR)
+                    if live_path.exists() and live_path.is_file():
+                        live_sha = magi.sha256_file(live_path)
+                        drifted = not bool(base_sha) or (live_sha != base_sha)
+                except (SystemExit, OSError):
+                    # Treat missing, unreadable, or unsafe live paths as drifted.
+                    live_sha = ""
+                    drifted = True
+
+                files_out.append(
+                    {
+                        "path": safe_path,
+                        "base_sha256": base_sha,
+                        "live_sha256": live_sha,
+                        "drifted": drifted,
+                    }
+                )
+
+            candidates.append(
+                {
+                    "seat_id": magi.sanitize_display_text(
+                        seat_dir.name, max_chars=64
+                    ),
+                    "chunk_id": magi.sanitize_display_text(
+                        chunk_dir.name, max_chars=128
+                    ),
+                    "path": magi.sanitize_display_text(
+                        f"candidates/{seat_dir.name}/{chunk_dir.name}",
+                        max_chars=256,
+                    ),
+                    "files": files_out,
+                }
+            )
+    return candidates
+
+
 # ------------------------------------------------------------------------------
 # Read-Only State Snapshot Builder (Zero Disk Mutation on Poll)
 # ------------------------------------------------------------------------------
@@ -505,16 +824,21 @@ def build_state_snapshot() -> Dict[str, Any]:
     return {
         "room": magi.sanitize_display_text(config.get("room_name", "MAGI_1"), max_chars=64),
         "stop_active": magi.STOP_FILE.exists(),
+        "invite_only": bool(config.get("invite_only", False)),
+        "allowlist": sorted(magi.load_allowlist_handles()),
         "idle_timeout_minutes": idle_limit,
         "active_count": active_count,
         "stale_count": stale_count,
         "released_count": released_count,
         "seats": seats_out,
         "claims": claims,
+        "plans": _collect_plans(),
+        "candidates": _collect_candidates(),
         "recent_events": recent_events,
         "blocked_handles": blocked_handles,
         "invites": load_recent_invites(),
         "default_repo_url": detect_default_repo_url(),
+        "join_prompt": _load_join_prompt_text(),
     }
 
 
@@ -712,7 +1036,31 @@ class HerderHandler(BaseHTTPRequestHandler):
                     guest=str(body.get("guest", "")),
                     note=str(body.get("note", "")),
                 )
-                self._send_json({"invite_card": invite_card, "record": record})
+                # Auto-approve guest handle when requested or by default in invite-only mode.
+                config = magi.load_config()
+                invite_only = bool(config.get("invite_only", False))
+                guest_slug = str(record.get("guest", "")).strip()
+                if "auto_allow" in body:
+                    should_auto_allow = bool(body.get("auto_allow")) and bool(guest_slug)
+                else:
+                    should_auto_allow = invite_only and bool(guest_slug)
+
+                if should_auto_allow:
+                    allowlist = update_allowlist_handle(guest_slug, remove=False)
+                    auto_allowed = True
+                else:
+                    allowlist = sorted(magi.load_allowlist_handles())
+                    auto_allowed = False
+
+                self._send_json(
+                    {
+                        "invite_card": invite_card,
+                        "record": record,
+                        "auto_allowed": auto_allowed,
+                        "allowlist": allowlist,
+                        "join_prompt": _load_join_prompt_text(),
+                    }
+                )
                 return
 
             if self.path == "/api/block":
@@ -721,6 +1069,50 @@ class HerderHandler(BaseHTTPRequestHandler):
                     unblock=bool(body.get("unblock", False)),
                 )
                 self._send_json({"blocked_handles": blocked_handles})
+                return
+
+            if self.path in ("/api/access_mode", "/api/invite_mode"):
+                # Require an explicit boolean flag before updating room access mode.
+                raw_flag = body.get("invite_only")
+                if not isinstance(raw_flag, bool):
+                    raise ValueError(
+                        "Field 'invite_only' must be a boolean (true or false)."
+                    )
+                # Persist invite_only atomically in magi_config.json.
+                invite_only = update_invite_mode(invite_only=raw_flag)
+                self._send_json({"invite_only": invite_only})
+                return
+
+            if self.path == "/api/allow":
+                # Add or remove a validated handle in comms/ALLOWLIST.txt.
+                allowlist = update_allowlist_handle(
+                    raw_handle=str(body.get("handle", "")),
+                    remove=bool(body.get("remove", False)),
+                )
+                self._send_json({"allowlist": allowlist})
+                return
+
+            if self.path == "/api/kick":
+                # Support both single-seat kick (seat_id) and handle-wide kick.
+                if "seat_id" in body:
+                    result = kick_seat(
+                        seat_id=str(body.get("seat_id", "")),
+                        reason=str(body.get("reason", "")),
+                        block=bool(body.get("block", False)),
+                    )
+                    self._send_json(result)
+                    return
+                # Force-release all active seats for handle and optionally block.
+                kicked, blocked = kick_room_handle(
+                    raw_handle=str(body.get("handle", "")),
+                    block_after=bool(body.get("block", True)),
+                )
+                self._send_json({"kicked": kicked, "blocked": blocked})
+                return
+
+            if self.path == "/api/check":
+                # Execute the four static/protocol MAGI_1 safety gates on demand.
+                self._send_json(run_safety_gate())
                 return
         except (ValueError, SystemExit) as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
@@ -737,11 +1129,20 @@ def main() -> int:
     """
     parser = argparse.ArgumentParser(description="MAGI_1 Live Herder GUI (127.0.0.1 only).")
     parser.add_argument("--port", type=int, default=8781, help="Loopback port (default: 8781)")
+    parser.add_argument(
+        "--open",
+        action="store_true",
+        help="Open the Herder dashboard in the default browser after binding",
+    )
     args = parser.parse_args()
 
     # Bind strictly to 127.0.0.1 so local controls are never exposed on LAN/WAN.
     server = ThreadingHTTPServer(("127.0.0.1", args.port), HerderHandler)
-    print(f"MAGI_1 Herder GUI running at http://127.0.0.1:{args.port}/ (Ctrl+C to stop)")
+    url = f"http://127.0.0.1:{args.port}/"
+    print(f"MAGI_1 Herder GUI running at {url} (Ctrl+C to stop)")
+    if args.open:
+        # Launch the user's default browser only after the loopback socket is bound.
+        webbrowser.open(url)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
