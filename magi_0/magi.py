@@ -4,7 +4,7 @@
 # ==============================================================================
 # PROGRAM:       magi_0/magi.py
 # PROGRAMMER:    Magi Pact Open Contributors
-# LAST MODIFIED: 2026-12-04
+# LAST MODIFIED: 2026-12-05
 # PURPOSE:       PII-scrubbed, zero-dependency, cross-platform CLI for running a
 #                personal multi-device AI fleet (seats 1-32, first-come-first-served,
 #                no orchestrator). Each seat writes strictly to comms/agentN/
@@ -14,6 +14,8 @@
 #   2026-12-03  Magi 2  Initial scrubbed MAGI_0 public template conforming to Rule 16.
 #   2026-12-04  Magi 2  Hardened symlink chains, path traversal, inbox sanitization,
 #                       read-only who, constant-time token compare, and JSON resilience.
+#   2026-12-05  Magi 2  Split exact-root return before startswith() containment guard
+#                       in _require_contained_path and has_symlink_in_chain for CodeQL.
 # ==============================================================================
 
 """MAGI_0: Personal 32-seat multi-device AI fleet CLI (stdlib-only, zero PII).
@@ -272,7 +274,11 @@ def _require_contained_path(path: Path, root: Optional[Path] = None) -> Path:
     base = root if root is not None else ROOT_DIR
     norm_root = os.path.normpath(os.path.abspath(str(base)))
     norm_target = os.path.normpath(os.path.abspath(str(path)))
-    if norm_target != norm_root and not norm_target.startswith(norm_root + os.sep):
+    # Return the untainted root boundary directly on exact match so the startswith()
+    # containment guard strictly dominates return Path(norm_target) for static analysis.
+    if norm_target == norm_root:
+        return Path(norm_root)
+    if not norm_target.startswith(norm_root + os.sep):
         raise SystemExit(
             f"Security error: path '{path}' escapes workspace root '{norm_root}'."
         )
@@ -333,7 +339,11 @@ def has_symlink_in_chain(path: Path, root: Optional[Path] = None) -> bool:
     # Step 1: Enforce lexical containment before touching the filesystem.
     norm_root = os.path.normpath(os.path.abspath(str(base)))
     norm_target = os.path.normpath(os.path.abspath(str(path)))
-    if norm_target != norm_root and not norm_target.startswith(norm_root + os.sep):
+    # Handle exact root match directly so the startswith() guard strictly dominates
+    # subsequent Path(norm_target) filesystem checks for static analysis.
+    if norm_target == norm_root:
+        return Path(norm_root).is_symlink()
+    if not norm_target.startswith(norm_root + os.sep):
         return True
     safe_base = Path(norm_root)
     safe_target = Path(norm_target)
