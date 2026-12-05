@@ -140,7 +140,7 @@ SAFE_GIT_REF_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$")
 WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 # Patterns for terminal escape sequences, control characters, and bidi overrides.
-ANSI_OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+# Note: ANSI OSC sequences are stripped in O(n) time by _strip_ansi_osc() to avoid ReDoS.
 ANSI_CSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 ANSI_ESC_RE = re.compile(r"\x1b[@-Z\\-_]")
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -214,6 +214,47 @@ def sanitize_slug(raw: str, label: str = "value") -> str:
     return slug
 
 
+def _strip_ansi_osc(text: str) -> str:
+    """Remove ANSI Operating System Command (OSC) sequences in strict O(n) time.
+
+    Scans linearly for ESC ']' payloads terminated by BEL ('\\x07') or ST
+    ('ESC \\\\') without regex backtracking, preventing polynomial ReDoS.
+
+    Args:
+        text: Raw text string to sanitize.
+
+    Returns:
+        str: Text with all complete ANSI OSC sequences removed.
+    """
+    # Fast path when no OSC introducer is present in the string.
+    if "\x1b]" not in text:
+        return text
+    out: List[str] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        start = text.find("\x1b]", pos)
+        if start == -1:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:start])
+        # Search for the next ESC first so BEL lookup stays bounded to [scan:esc].
+        scan = start + 2
+        esc = text.find("\x1b", scan)
+        bel = text.find("\x07", scan, esc) if esc != -1 else text.find("\x07", scan)
+        if bel != -1:
+            # Complete OSC sequence terminated by BEL (\x07).
+            pos = bel + 1
+        elif esc != -1 and esc + 1 < length and text[esc + 1] == "\\":
+            # Complete OSC sequence terminated by ST (ESC \).
+            pos = esc + 2
+        else:
+            # Unterminated OSC introducer: keep literal ESC ] and continue linearly.
+            out.append("\x1b]")
+            pos = scan
+    return "".join(out)
+
+
 def sanitize_display_text(text: Any, max_chars: Optional[int] = None) -> str:
     """Strip terminal escapes, control chars, and bidi overrides from peer text.
 
@@ -229,8 +270,8 @@ def sanitize_display_text(text: Any, max_chars: Optional[int] = None) -> str:
     """
     if text is None:
         return ""
-    # Step 1: Strip OSC, CSI, and generic ANSI escape sequences.
-    cleaned = ANSI_OSC_RE.sub("", str(text))
+    # Step 1: Strip OSC (linear scan), CSI, and generic ANSI escape sequences.
+    cleaned = _strip_ansi_osc(str(text))
     cleaned = ANSI_CSI_RE.sub("", cleaned)
     cleaned = ANSI_ESC_RE.sub("", cleaned)
     # Step 2: Strip C0/C1 control characters (preserving newline and tab).
@@ -241,6 +282,36 @@ def sanitize_display_text(text: Any, max_chars: Optional[int] = None) -> str:
     if max_chars is not None and len(cleaned) > max_chars:
         cleaned = cleaned[:max_chars]
     return cleaned
+
+
+def _require_contained_path(path: Path, root: Optional[Path] = None) -> Path:
+    """Validate that a normalized path stays strictly within root.
+
+    Uses os.path.normpath() + os.path.abspath() containment checks so any
+    path-traversal or path-injection attempt fails closed before disk I/O.
+
+    Args:
+        path: Candidate file or directory path.
+        root: Optional canonical root boundary; defaults to ROOT_DIR.
+
+    Returns:
+        Path: Normalized Path guaranteed to be root or a descendant of root.
+
+    Raises:
+        SystemExit: If path escapes root after normalization.
+    """
+    boundary = root if root is not None else ROOT_DIR
+    norm_root = os.path.normpath(os.path.abspath(str(boundary)))
+    norm_target = os.path.normpath(os.path.abspath(str(path)))
+    # Return the untainted boundary directly on exact match so the startswith
+    # guard strictly dominates return Path(norm_target) for static analysis.
+    if norm_target == norm_root:
+        return Path(norm_root)
+    if not norm_target.startswith(norm_root + os.sep):
+        raise SystemExit(
+            f"Security error: path '{path}' escapes root boundary '{boundary}'."
+        )
+    return Path(norm_target)
 
 
 def assert_no_symlink_in_chain(path: Path, root: Optional[Path] = None) -> None:
@@ -261,18 +332,23 @@ def assert_no_symlink_in_chain(path: Path, root: Optional[Path] = None) -> None:
 
     # Step 1: Compute path components relative to boundary without following links.
     rel: Optional[Path] = None
+    matched_base: Optional[Path] = None
     for base in (boundary, boundary_resolved):
         try:
             rel = path.relative_to(base)
+            matched_base = base
             break
         except ValueError:
             continue
-    if rel is None or ".." in rel.parts:
+    if rel is None or matched_base is None or ".." in rel.parts:
         raise SystemExit(
             f"Security error: path '{path}' escapes root boundary '{boundary}'."
         )
 
-    # Step 2: Reject symlinks at boundary and every descendant component down to path.
+    # Step 2: Normalize and enforce containment before filesystem inspection.
+    safe_path = _require_contained_path(path, matched_base)
+
+    # Step 3: Reject symlinks at boundary and every descendant component down to path.
     if boundary.is_symlink():
         raise SystemExit(f"Security error: root boundary is a symlink: {boundary}")
     current = boundary
@@ -282,16 +358,16 @@ def assert_no_symlink_in_chain(path: Path, root: Optional[Path] = None) -> None:
             raise SystemExit(
                 f"Security error: symlink detected in path chain: {current}"
             )
-    if path.is_symlink():
-        raise SystemExit(f"Security error: refusing to access symlink {path}")
+    if safe_path.is_symlink():
+        raise SystemExit(f"Security error: refusing to access symlink {safe_path}")
 
-    # Step 3: Confirm the resolved parent directory remains inside root.resolve().
-    parent_resolved = path.parent.resolve()
+    # Step 4: Confirm the resolved parent directory remains inside root.resolve().
+    parent_resolved = safe_path.parent.resolve()
     try:
         parent_resolved.relative_to(boundary_resolved)
     except ValueError as exc:
         raise SystemExit(
-            f"Security error: parent directory of '{path}' escapes root '{boundary}'."
+            f"Security error: parent directory of '{safe_path}' escapes root '{boundary}'."
         ) from exc
 
 
@@ -363,19 +439,24 @@ def load_config() -> Dict[str, Any]:
     return defaults
 
 
-def _atomic_replace(src: Path, dst: Path) -> None:
+def _atomic_replace(
+    src: Path, dst: Path, root: Optional[Path] = None
+) -> None:
     """Replace dst with src atomically, retrying briefly on Windows locks.
 
     Args:
         src: Temporary sibling file path.
         dst: Destination file path.
+        root: Optional root boundary for containment verification.
 
     Raises:
         PermissionError: If Windows file lock persists after retries.
     """
+    safe_src = _require_contained_path(src, root)
+    safe_dst = _require_contained_path(dst, root)
     for attempt in range(WINDOWS_REPLACE_RETRIES):
         try:
-            os.replace(src, dst)
+            os.replace(safe_src, safe_dst)
             return
         except PermissionError:
             if attempt >= WINDOWS_REPLACE_RETRIES - 1:
@@ -404,13 +485,18 @@ def atomic_write_text(
         SystemExit: If any symlink is detected in the path chain.
     """
     boundary = root if root is not None else ROOT_DIR
-    # Step 1: Reject any symlink from root down to path before touching disk.
-    assert_no_symlink_in_chain(path, boundary)
+    # Step 1: Enforce path containment and reject any symlink from root to path.
+    safe_path = _require_contained_path(path, boundary)
+    assert_no_symlink_in_chain(safe_path, boundary)
     # Step 2: Ensure parent directory exists and re-verify chain integrity.
-    path.parent.mkdir(parents=True, exist_ok=True)
-    assert_no_symlink_in_chain(path, boundary)
+    safe_parent = _require_contained_path(safe_path.parent, boundary)
+    safe_parent.mkdir(parents=True, exist_ok=True)
+    assert_no_symlink_in_chain(safe_path, boundary)
     # Step 3: Write to a unique temp sibling with LF newlines, fsync, and replace.
-    tmp_path = path.with_suffix(f".{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp_path = _require_contained_path(
+        safe_path.with_suffix(f".{os.getpid()}.{secrets.token_hex(4)}.tmp"),
+        boundary,
+    )
     try:
         with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
             handle.write(content)
@@ -421,7 +507,7 @@ def atomic_write_text(
                 os.chmod(tmp_path, mode)
             except OSError:
                 pass
-        _atomic_replace(tmp_path, path)
+        _atomic_replace(tmp_path, safe_path, boundary)
     except Exception:
         # Clean up orphaned temp file on any write or replace error.
         try:
@@ -460,34 +546,38 @@ def append_jsonl(path: Path, record: Dict[str, Any]) -> None:
     Raises:
         SystemExit: If any symlink is detected in the path chain.
     """
-    # Step 1: Reject symlinks anywhere in the chain before creating or appending.
-    assert_no_symlink_in_chain(path, ROOT_DIR)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    assert_no_symlink_in_chain(path, ROOT_DIR)
+    # Step 1: Enforce containment and reject symlinks anywhere in the chain.
+    safe_path = _require_contained_path(path, ROOT_DIR)
+    assert_no_symlink_in_chain(safe_path, ROOT_DIR)
+    safe_parent = _require_contained_path(safe_path.parent, ROOT_DIR)
+    safe_parent.mkdir(parents=True, exist_ok=True)
+    assert_no_symlink_in_chain(safe_path, ROOT_DIR)
     # Step 2: Append compact JSON line with explicit Unix LF newline and fsync.
     line = json.dumps(record, sort_keys=True) + "\n"
-    with open(path, "a", encoding="utf-8", newline="\n") as handle:
+    with open(safe_path, "a", encoding="utf-8", newline="\n") as handle:
         handle.write(line)
         handle.flush()
         os.fsync(handle.fileno())
 
 
-def read_json_safe(path: Path) -> Optional[Any]:
+def read_json_safe(path: Path, root: Optional[Path] = None) -> Optional[Any]:
     """Read and parse a JSON file safely, returning None on error, symlink, or bloat.
 
     Args:
         path: Path to JSON file.
+        root: Optional root boundary for containment validation; defaults to ROOT_DIR.
 
     Returns:
         Optional[Any]: Parsed JSON data, or None if missing/invalid/symlink/oversized.
     """
-    if not path.exists() or path.is_symlink():
+    safe_path = _require_contained_path(path, root)
+    if not safe_path.exists() or safe_path.is_symlink():
         return None
     try:
         # Cap JSON file reads to MAX_JSON_BYTES to prevent memory exhaustion.
-        if path.stat().st_size > MAX_JSON_BYTES:
+        if safe_path.stat().st_size > MAX_JSON_BYTES:
             return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(safe_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
 

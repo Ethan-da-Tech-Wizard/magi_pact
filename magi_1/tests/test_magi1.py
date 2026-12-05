@@ -1037,6 +1037,43 @@ class TestMagi1Engine(unittest.TestCase):
         self.assertEqual(rc_after, 0)
         self.assertEqual(self._current_git_branch(), "magi/alice-1/frozen-slice")
 
+    def test_codeql_security_regressions(self) -> None:
+        """Verify linear-time OSC stripping, path containment, and redacted logging.
+
+        Covers regressions for polynomial ReDoS in display sanitization,
+        path-injection containment on filesystem helpers, and redacted-only
+        pattern audit output.
+        """
+        # Step 1: Verify linear-time ANSI OSC stripping on BEL, ST, and adversarial inputs.
+        self.assertEqual(magi.sanitize_display_text("hi\x1b]0;title\x07there"), "hithere")
+        self.assertEqual(magi.sanitize_display_text("hi\x1b]0;title\x1b\\there"), "hithere")
+        adversarial = ("\x1b]" * 5000) + ("a" * 5000)
+        cleaned = magi.sanitize_display_text(adversarial, max_chars=20)
+        self.assertEqual(len(cleaned), 20)
+
+        # Step 2: Verify path containment rejects traversal outside ROOT_DIR.
+        escaped = self.root / ".." / "escaped_outside.json"
+        with self.assertRaises(SystemExit):
+            magi._require_contained_path(escaped, self.root)
+        with self.assertRaises(SystemExit):
+            magi.read_json_safe(escaped, root=self.root)
+        with self.assertRaises(SystemExit):
+            magi.atomic_write_text(escaped, "blocked\n", root=self.root)
+
+        # Step 3: Verify redacted pattern audit never echoes matched literals.
+        orig_check_root = check_magi1.ROOT_DIR
+        check_magi1.ROOT_DIR = self.root
+        try:
+            leak_file = magi.WORKSPACE_DIR / "redaction_check.txt"
+            synthetic_val = "ghp_" + "Z" * 36
+            leak_file.write_text(f"line1\nval={synthetic_val}\n", encoding="utf-8")
+            findings = check_magi1.audit_redacted_patterns()
+            self.assertTrue(any("github_token" in msg and ":2" in msg for msg in findings))
+            self.assertFalse(any(synthetic_val in msg for msg in findings))
+            leak_file.unlink()
+        finally:
+            check_magi1.ROOT_DIR = orig_check_root
+
     def test_rule16_compliance_of_magi1_sources(self) -> None:
         """Verify magi.py and check_magi1.py themselves pass Rule 16 (>=25% comments).
 

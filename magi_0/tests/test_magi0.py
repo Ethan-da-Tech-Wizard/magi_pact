@@ -602,6 +602,34 @@ class TestMagi0Fleet(unittest.TestCase):
         self.assertEqual(len(coll_findings), 1)
         self.assertIn("Claim collision", coll_findings[0])
 
+    # --------------------------------------------------------------------------
+    # 8. CodeQL Security Regression Tests (Linear ReDoS, Path Containment, Redaction)
+    # --------------------------------------------------------------------------
+    def test_codeql_hardening_regressions(self) -> None:
+        """Verify linear-time ANSI stripping, path containment, and redacted gate output."""
+        # Step 1: Verify ANSI/OSC stripping handles normal and adversarial inputs in linear time.
+        raw = "\x1b[31mred\x1b[0m\x1b]0;title\x07\x1b]2;st\x1b\\ok\x1bM\u202e"
+        self.assertEqual(magi.sanitize_display_text(raw), "redok")
+        adversarial = ("\x1b]" + "A" * 5000) * 4 + ("\x1b[" + "0" * 5000) * 4
+        cleaned = magi.sanitize_display_text(adversarial)
+        self.assertNotIn("\x1b", cleaned)
+
+        # Step 2: Verify _require_contained_path blocks root escapes while allowing in-root paths.
+        inside = self.root / "comms" / "agent1" / "presence.json"
+        self.assertEqual(magi._require_contained_path(inside, self.root), inside)
+        outside = self.root / ".." / "escape_attempt.json"
+        with self.assertRaises(SystemExit):
+            magi._require_contained_path(outside, self.root)
+
+        # Step 3: Verify audit_workspace_content never emits matched secret literals.
+        leak_file = self.root / "redaction_check.txt"
+        synthetic_pat = "ghp_" + "Z" * 36
+        leak_file.write_text(f"line1\ntok={synthetic_pat}\n", encoding="utf-8")
+        findings = check_magi0.audit_workspace_content()
+        self.assertTrue(any("github_pat" in msg and ":2" in msg for msg in findings))
+        self.assertFalse(any(synthetic_pat in msg for msg in findings))
+        leak_file.unlink()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -511,8 +511,48 @@ def _should_scan_file(file_path: Path) -> bool:
     return suffix == ""
 
 
+def _find_first_match_line(
+    rule_name: str, pattern: re.Pattern[str], content: str
+) -> Optional[int]:
+    """Evaluate a single pattern and return the 1-based line number of the first hit.
+
+    Honors explicit placeholder allowlists and never returns the matched literal.
+
+    Args:
+        rule_name: Pattern rule identifier.
+        pattern: Compiled regular expression to evaluate.
+        content: Text content read from the target file.
+
+    Returns:
+        Optional[int]: 1-based line number of the first real match, or None.
+    """
+    # Check email matches against explicit placeholder/noreply allowlist domains.
+    if rule_name == "email_address":
+        for match in pattern.finditer(content):
+            domain = match.group(1).lower()
+            if domain in IGNORED_EMAIL_DOMAINS:
+                continue
+            if any(domain.endswith("." + ignored) for ignored in IGNORED_EMAIL_DOMAINS):
+                continue
+            return content.count("\n", 0, match.start()) + 1
+        return None
+
+    # Check private/Tailscale IPv4 matches while explicitly ignoring loopback/unspecified IPs.
+    if rule_name == "private_or_tailscale_ip":
+        for match in pattern.finditer(content):
+            if match.group(1) not in IGNORED_IPS:
+                return content.count("\n", 0, match.start()) + 1
+        return None
+
+    # All other patterns fail closed on any match.
+    hit = pattern.search(content)
+    if hit is None:
+        return None
+    return content.count("\n", 0, hit.start()) + 1
+
+
 def _match_has_real_finding(label: str, pattern: re.Pattern[str], content: str) -> bool:
-    """Evaluate a single PII/secret pattern while honoring explicit safe allowlists.
+    """Evaluate a single pattern while honoring explicit safe allowlists.
 
     Args:
         label: Pattern identifier name.
@@ -522,38 +562,20 @@ def _match_has_real_finding(label: str, pattern: re.Pattern[str], content: str) 
     Returns:
         bool: True if at least one non-allowlisted match is present.
     """
-    # Check email matches against explicit placeholder/noreply allowlist domains.
-    if label == "email_address":
-        for match in pattern.finditer(content):
-            domain = match.group(1).lower()
-            if domain in IGNORED_EMAIL_DOMAINS:
-                continue
-            if any(domain.endswith("." + ignored) for ignored in IGNORED_EMAIL_DOMAINS):
-                continue
-            return True
-        return False
-
-    # Check private/Tailscale IPv4 matches while explicitly ignoring loopback/unspecified IPs.
-    if label == "private_or_tailscale_ip":
-        for match in pattern.finditer(content):
-            if match.group(1) not in IGNORED_IPS:
-                return True
-        return False
-
-    # All other patterns fail closed on any match.
-    return pattern.search(content) is not None
+    return _find_first_match_line(label, pattern, content) is not None
 
 
-def check_pii_and_secrets() -> List[str]:
-    """Scan MAGI_1 files for symlinks, PII, and secret tokens (fail-closed).
+def audit_redacted_patterns() -> List[str]:
+    """Scan MAGI_1 files for symlinks and disallowed patterns (fail-closed, redacted).
 
     Reports any symlink found inside ROOT_DIR (outside .git and .magi_local),
-    caps per-file reads at 2 MiB to prevent OOM, and never echoes raw secrets.
+    caps per-file reads at 2 MiB to prevent OOM, and emits only safe redacted
+    metadata (relative path, rule name, and 1-based line number).
 
     Returns:
-        List[str]: List of findings (empty if clean).
+        List[str]: List of redacted finding descriptions (empty if clean).
     """
-    failures: List[str] = []
+    findings: List[str] = []
 
     # Step 1: Walk ROOT_DIR without following symlinks so every symlink is caught.
     for dirpath, dirnames, filenames in os.walk(ROOT_DIR, followlinks=False):
@@ -569,7 +591,7 @@ def check_pii_and_secrets() -> List[str]:
             if dname in SYMLINK_EXEMPT_DIRS:
                 continue
             if sub_path.is_symlink():
-                failures.append(f"Symlink detected inside MAGI_1: {rel_dir}")
+                findings.append(f"Symlink detected inside MAGI_1: {rel_dir}")
                 continue
             if dname in SKIP_DIRS:
                 continue
@@ -581,7 +603,7 @@ def check_pii_and_secrets() -> List[str]:
             file_path = current_dir / fname
             rel = file_path.relative_to(ROOT_DIR).as_posix()
             if file_path.is_symlink():
-                failures.append(f"Symlink detected inside MAGI_1: {rel}")
+                findings.append(f"Symlink detected inside MAGI_1: {rel}")
                 continue
             if not file_path.is_file() or not _should_scan_file(file_path):
                 continue
@@ -589,13 +611,25 @@ def check_pii_and_secrets() -> List[str]:
                 with open(file_path, "rb") as handle:
                     raw_bytes = handle.read(MAX_SCAN_BYTES)
             except OSError as exc:
-                failures.append(f"Unreadable file in MAGI_1 ({rel}): {exc}")
+                findings.append(f"Unreadable file in MAGI_1 ({rel}): {type(exc).__name__}")
                 continue
             content = raw_bytes.decode("utf-8", errors="replace")
-            for label, pattern in PII_PATTERNS:
-                if _match_has_real_finding(label, pattern, content):
-                    failures.append(f"PII/secret pattern '{label}' detected in {rel}")
-    return failures
+            for rule_name, pattern in PII_PATTERNS:
+                line_no = _find_first_match_line(rule_name, pattern, content)
+                if line_no is not None:
+                    findings.append(
+                        f"Redacted pattern '{rule_name}' detected in {rel}:{line_no}"
+                    )
+    return findings
+
+
+def check_pii_and_secrets() -> List[str]:
+    """Backwards-compatible alias for audit_redacted_patterns().
+
+    Returns:
+        List[str]: List of redacted finding descriptions (empty if clean).
+    """
+    return audit_redacted_patterns()
 
 
 # ------------------------------------------------------------------------------
@@ -808,7 +842,7 @@ def main() -> int:
         "Rule 16": check_rule16_all(),
         "Claim Collisions": check_claim_collisions(),
         "Handoff Budget": check_handoff_budget(),
-        "PII & Secrets": check_pii_and_secrets(),
+        "PII & Secrets": audit_redacted_patterns(),
         "Threats & YARA": check_threats_and_yara(),
     }
 

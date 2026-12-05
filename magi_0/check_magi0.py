@@ -71,7 +71,7 @@ TEXT_EXTENSIONS: Set[str] = {
 }
 
 # Comprehensive high-confidence secret, credential, and PII detection patterns.
-PII_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
+CONTENT_SCAN_RULES: List[Tuple[str, re.Pattern[str]]] = [
     (
         "private_key",
         re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
@@ -121,6 +121,9 @@ PII_PATTERNS: List[Tuple[str, re.Pattern[str]]] = [
         re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b"),
     ),
 ]
+
+# Backward-compatible alias for callers importing PII_PATTERNS directly.
+PII_PATTERNS: List[Tuple[str, re.Pattern[str]]] = CONTENT_SCAN_RULES
 
 
 # ------------------------------------------------------------------------------
@@ -315,21 +318,23 @@ def check_handoff_budget() -> List[str]:
     return []
 
 
-def check_pii_and_secrets() -> List[str]:
-    """Scan text/config/code files in MAGI_0 for PII and secret tokens.
+def audit_workspace_content() -> List[str]:
+    """Scan text/config/code files in MAGI_0 for disallowed patterns and symlinks.
 
     Fails closed on any symlink encountered inside the workspace (excluding
-    .git/ and .magi_local/) and caps per-file read size at 2 MB.
+    .git/ and .magi_local/) and caps per-file read size at 2 MB. Reports only
+    safe metadata (relative path, rule name, and 1-based line number) and never
+    captures or emits matched content.
 
     Returns:
-        List[str]: List of findings (never prints raw secret values).
+        List[str]: List of redacted metadata findings.
     """
-    failures: List[str] = []
+    findings: List[str] = []
     self_path = Path(__file__).resolve()
     for entry, is_link in iter_workspace_entries(ROOT_DIR):
         rel = entry.relative_to(ROOT_DIR).as_posix()
         if is_link:
-            failures.append(f"Symlink detected in workspace (fail-closed): {rel}")
+            findings.append(f"Symlink detected in workspace (fail-closed): {rel}")
             continue
         if not entry.is_file():
             continue
@@ -340,12 +345,26 @@ def check_pii_and_secrets() -> List[str]:
             continue
         content, err = read_bounded_text(entry, max_bytes=MAX_SCAN_BYTES)
         if err is not None or content is None:
-            failures.append(f"Scan error on {rel}: {err}")
+            findings.append(f"Scan error on {rel}: {err}")
             continue
-        for label, pattern in PII_PATTERNS:
-            if pattern.search(content):
-                failures.append(f"PII/secret pattern '{label}' detected in {rel}")
-    return failures
+        for rule_name, pattern in CONTENT_SCAN_RULES:
+            match = pattern.search(content)
+            if match is not None:
+                # Compute 1-based line number without capturing matched text.
+                line_no = content.count("\n", 0, match.start()) + 1
+                findings.append(
+                    f"Disallowed pattern '{rule_name}' detected in {rel}:{line_no} (redacted)"
+                )
+    return findings
+
+
+def check_pii_and_secrets() -> List[str]:
+    """Compatibility wrapper for audit_workspace_content().
+
+    Returns:
+        List[str]: List of redacted metadata findings.
+    """
+    return audit_workspace_content()
 
 
 def run_unit_tests() -> Tuple[bool, str]:
@@ -388,12 +407,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    # Step 1: Collect failures across all static, protocol, and PII checks.
+    # Step 1: Collect failures across all static, protocol, and content checks.
     all_failures: Dict[str, List[str]] = {
         "Rule 16": check_rule16_all(),
         "Claim Collisions": check_claim_collisions(),
         "Handoff Budget": check_handoff_budget(),
-        "PII & Secrets": check_pii_and_secrets(),
+        "PII & Secrets": audit_workspace_content(),
     }
 
     # Step 2: Run unit tests unless explicitly skipped, reporting [PASS] on success.

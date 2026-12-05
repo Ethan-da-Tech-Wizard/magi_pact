@@ -106,12 +106,8 @@ MAX_MESSAGE_CHARS: int = 2000
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
-# Terminal and Unicode display sanitization patterns (ANSI/OSC, C0/C1, bidi).
-ANSI_OSC_RE = re.compile(
-    r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)"
-    r"|\x1b\[[0-?]*[ -/]*[@-~]"
-    r"|\x1b[@-Z\\-_]"
-)
+# Terminal and Unicode display sanitization patterns (C0/C1 control chars, bidi).
+# ANSI/OSC escape sequences are stripped in linear O(N) time by _strip_ansi_osc_linear().
 CTRL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 BIDI_CHARS_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]")
 
@@ -177,6 +173,67 @@ def sanitize_slug(raw: str, label: str = "value") -> str:
     return slug
 
 
+def _strip_ansi_osc_linear(text: str) -> str:
+    """Strip ANSI CSI, OSC, and 2-byte ESC sequences in strict linear O(N) time.
+
+    Replaces regex-based escape stripping with a single-pass scanner so
+    polynomial-time ReDoS is mathematically impossible on untrusted peer text.
+
+    Args:
+        text: Untrusted string that may contain terminal escape sequences.
+
+    Returns:
+        str: String with ANSI/OSC/2-byte ESC sequences removed.
+    """
+    if "\x1b" not in text:
+        return text
+    out: List[str] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch != "\x1b":
+            out.append(ch)
+            i += 1
+            continue
+        # Step 1: Handle OSC sequence: ESC ] ... (BEL | ESC \)
+        if i + 1 < n and text[i + 1] == "]":
+            j = i + 2
+            while j < n and text[j] not in ("\x07", "\x1b"):
+                j += 1
+            if j < n and text[j] == "\x07":
+                i = j + 1
+                continue
+            if j + 1 < n and text[j] == "\x1b" and text[j + 1] == "\\":
+                i = j + 2
+                continue
+            # Unterminated OSC: strip the 2-byte ESC ] introducer.
+            i += 2
+            continue
+        # Step 2: Handle CSI sequence: ESC [ [0-?]* [ -/]* [@-~]
+        if i + 1 < n and text[i + 1] == "[":
+            j = i + 2
+            while j < n and 0x30 <= ord(text[j]) <= 0x3F:
+                j += 1
+            while j < n and 0x20 <= ord(text[j]) <= 0x2F:
+                j += 1
+            if j < n and 0x40 <= ord(text[j]) <= 0x7E:
+                i = j + 1
+                continue
+            # Unterminated CSI: drop ESC byte so downstream control filter matches.
+            i += 1
+            continue
+        # Step 3: Handle 2-byte ESC sequence: ESC [@-Z\-_]
+        if i + 1 < n:
+            nxt = ord(text[i + 1])
+            if (0x40 <= nxt <= 0x5A) or (0x5C <= nxt <= 0x5F):
+                i += 2
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def sanitize_display_text(text: str) -> str:
     """Strip terminal escape sequences, control characters, and Unicode bidi overrides.
 
@@ -189,21 +246,49 @@ def sanitize_display_text(text: str) -> str:
     Returns:
         str: Sanitized plain text safe for terminal display.
     """
-    cleaned = ANSI_OSC_RE.sub("", text)
+    cleaned = _strip_ansi_osc_linear(text)
     cleaned = CTRL_CHARS_RE.sub("", cleaned)
     cleaned = BIDI_CHARS_RE.sub("", cleaned)
     return cleaned
+
+
+def _require_contained_path(path: Path, root: Optional[Path] = None) -> Path:
+    """Validate and return a normalized path strictly contained within root.
+
+    Uses os.path.normpath(os.path.abspath(...)) plus prefix verification so
+    lexical traversal cannot escape root, while intentionally not resolving
+    symlinks so downstream symlink-chain checks remain effective.
+
+    Args:
+        path: Candidate filesystem path to validate.
+        root: Anchor directory; defaults to ROOT_DIR.
+
+    Returns:
+        Path: Normalized path guaranteed to lie at or beneath root.
+
+    Raises:
+        SystemExit: If the normalized target path escapes root.
+    """
+    base = root if root is not None else ROOT_DIR
+    norm_root = os.path.normpath(os.path.abspath(str(base)))
+    norm_target = os.path.normpath(os.path.abspath(str(path)))
+    if norm_target != norm_root and not norm_target.startswith(norm_root + os.sep):
+        raise SystemExit(
+            f"Security error: path '{path}' escapes workspace root '{norm_root}'."
+        )
+    return Path(norm_target)
 
 
 def _chmod_safe(path: Path, mode: int) -> None:
     """Apply POSIX file permissions best-effort (no-op if unsupported by OS).
 
     Args:
-        path: Target file or directory path.
+        path: Target file or directory path inside ROOT_DIR.
         mode: Octal permission bits (e.g., 0o700 or 0o600).
     """
+    safe_path = _require_contained_path(path, ROOT_DIR)
     try:
-        os.chmod(path, mode)
+        os.chmod(safe_path, mode)
     except OSError:
         # Windows or restricted filesystems may not support POSIX chmod bits.
         pass
@@ -215,14 +300,16 @@ def _replace_with_retry(
     """Atomically replace dst with src, retrying transient Windows file locks.
 
     Args:
-        src: Temporary source file path.
-        dst: Destination file path.
+        src: Temporary source file path inside ROOT_DIR.
+        dst: Destination file path inside ROOT_DIR.
         retries: Maximum retry attempts on PermissionError.
         delay: Base sleep delay in seconds between retries.
     """
+    safe_src = _require_contained_path(src, ROOT_DIR)
+    safe_dst = _require_contained_path(dst, ROOT_DIR)
     for attempt in range(retries):
         try:
-            os.replace(src, dst)
+            os.replace(safe_src, safe_dst)
             return
         except PermissionError:
             if attempt == retries - 1:
@@ -243,17 +330,20 @@ def has_symlink_in_chain(path: Path, root: Optional[Path] = None) -> bool:
         bool: True if a symlink or root escape is detected.
     """
     base = root if root is not None else ROOT_DIR
-    if base.is_symlink() or path.is_symlink():
+    # Step 1: Enforce lexical containment before touching the filesystem.
+    norm_root = os.path.normpath(os.path.abspath(str(base)))
+    norm_target = os.path.normpath(os.path.abspath(str(path)))
+    if norm_target != norm_root and not norm_target.startswith(norm_root + os.sep):
+        return True
+    safe_base = Path(norm_root)
+    safe_target = Path(norm_target)
+    if safe_base.is_symlink() or safe_target.is_symlink():
         return True
     try:
-        rel = path.relative_to(base)
+        rel = safe_target.relative_to(safe_base)
     except ValueError:
-        try:
-            rel = path.relative_to(base.resolve())
-            base = base.resolve()
-        except ValueError:
-            return True
-    cur = base
+        return True
+    cur = safe_base
     for part in rel.parts:
         cur = cur / part
         if cur.is_symlink():
@@ -313,9 +403,14 @@ def atomic_write_text(
         text: Text content to write.
         mode: Optional POSIX permission mode applied before replace.
     """
-    assert_no_symlink_in_chain(path, ROOT_DIR)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(f".{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    safe_path = _require_contained_path(path, ROOT_DIR)
+    assert_no_symlink_in_chain(safe_path, ROOT_DIR)
+    safe_parent = _require_contained_path(safe_path.parent, ROOT_DIR)
+    safe_parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = _require_contained_path(
+        safe_path.with_suffix(f".{os.getpid()}.{secrets.token_hex(4)}.tmp"),
+        ROOT_DIR,
+    )
     try:
         with open(tmp_path, "w", encoding="utf-8", newline="\n") as handle:
             if mode is not None:
@@ -323,7 +418,7 @@ def atomic_write_text(
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        _replace_with_retry(tmp_path, path)
+        _replace_with_retry(tmp_path, safe_path)
     except BaseException:
         # Remove orphaned .tmp file on any I/O failure or interrupt.
         try:
@@ -343,9 +438,10 @@ def atomic_write_json(
         payload: JSON-serializable object.
         mode: Optional POSIX permission mode (e.g., 0o600 for private files).
     """
-    assert_no_symlink_in_chain(path, ROOT_DIR)
+    safe_path = _require_contained_path(path, ROOT_DIR)
+    assert_no_symlink_in_chain(safe_path, ROOT_DIR)
     text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-    atomic_write_text(path, text, mode=mode)
+    atomic_write_text(safe_path, text, mode=mode)
 
 
 def append_jsonl(path: Path, record: Dict[str, Any]) -> None:
@@ -355,9 +451,11 @@ def append_jsonl(path: Path, record: Dict[str, Any]) -> None:
         path: Outbox file path.
         record: Event dictionary.
     """
-    assert_no_symlink_in_chain(path, ROOT_DIR)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8", newline="\n") as handle:
+    safe_path = _require_contained_path(path, ROOT_DIR)
+    assert_no_symlink_in_chain(safe_path, ROOT_DIR)
+    safe_parent = _require_contained_path(safe_path.parent, ROOT_DIR)
+    safe_parent.mkdir(parents=True, exist_ok=True)
+    with open(safe_path, "a", encoding="utf-8", newline="\n") as handle:
         handle.write(json.dumps(record, sort_keys=True) + "\n")
         handle.flush()
         os.fsync(handle.fileno())
@@ -372,12 +470,15 @@ def read_json_safe(path: Path) -> Optional[Any]:
     Returns:
         Optional[Any]: Parsed object or None.
     """
-    if has_symlink_in_chain(path, ROOT_DIR) or not path.exists():
+    if has_symlink_in_chain(path, ROOT_DIR):
+        return None
+    safe_path = _require_contained_path(path, ROOT_DIR)
+    if not safe_path.exists():
         return None
     try:
-        if path.stat().st_size > MAX_JSON_BYTES:
+        if safe_path.stat().st_size > MAX_JSON_BYTES:
             return None
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(safe_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError, ValueError):
         return None
 
