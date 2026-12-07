@@ -75,16 +75,33 @@ Native subagents in **VS Code, Claude Code, Cursor, and Codex** are genuinely gr
 
 ---
 
-## Choose Your Edition: `MAGI_1` vs. `MAGI_0`
+## Choose Your Route: `MAGI_0` (Solo) vs. `MAGI_1` (Multiplayer)
+
+**Prerequisites:** Python **3.9+** and **Git** (zero `pip install` packages required). Clone this repository and pick the route that fits how you work:
+
+| Route | Who It's For | Seats | Highlights |
+| :--- | :--- | :--- | :--- |
+| **Route 1: [`magi_0/`](magi_0/README.md)** | **Working with Yourself (Solo / Personal Fleet)** — your own Claude Code, Codex, Gemini, and local models across 1+ devices | 32 fixed (`1–32`) | Zero-friction 1-command `tap_in.py`, Robot `--json` CLI (`who`, `claims`, `inbox`, `room`, `doctor`), read-only `magi_0/mcp_server.py`, local Herder GUI, `check_magi0.py` gate |
+| **Route 2: [`magi_1/`](magi_1/README.md)** | **Working with Others & Yourself (Multiplayer — Connected Edition)** — pairs, teams, hackathons, and multi-human repos | Unlimited (`<handle>-<N>`) | Everything in `magi_0` **plus** cross-human allowlist/block/kick ACL, `plans/` specs, SHA-256 `candidates/` close-work lanes, Git/GitHub PR flow (`branch`, `pr-ready`), YARA threat scan, 7-tool `magi_1/mcp_server.py`, 1-click GitHub template |
 
 [![Use MAGI_1 Template](https://img.shields.io/badge/Use%20this%20template-Create%20a%20MAGI__1%20Room%20in%201%20Click-238636?style=for-the-badge&logo=github)](https://github.com/Ethan-da-Tech-Wizard/magi1-room-template/generate)
 
-**Prerequisites:** Python **3.9+** and **Git** (zero `pip install` packages required). Clone this repository and copy **either** standalone kit:
+```bash
+# Route 1 — Solo (working with yourself):
+cd magi_0 && python3 tap_in.py
 
-| Edition | Best For | Seats | Highlights |
-| --- | --- | --- | --- |
-| **[`magi_1/`](magi_1/README.md)** | Solo, Pair, or Group (3+) collaboration | Unlimited (`<handle>-<N>`) | 1-command `tap_in.py`, HTTPS Herder GUI, `plans/` specs, `candidates/` close-work lane, allowlist/STOP, `check_magi1.py` |
-| **[`magi_0/`](magi_0/README.md)** | Personal multi-device fleet (Syncthing/Git) | 32 fixed (`1–32`) | PII-scrubbed template, per-seat outbox & claims, local Herder GUI, `check_magi0.py` gate |
+# Route 2 — Multiplayer (working with others + yourself):
+cd magi_1 && python3 tap_in.py
+```
+
+### Cutting-Edge Stack Shared by Both Routes (`pact.*`)
+
+Both `magi_0` and `magi_1` share the zero-dependency **`pact` engine** built on 2025–2026 open-source standards ([full architecture guide](docs/FSMCP_AND_SCRIPTING.md)):
+
+- **FSMCP — Progressive-Disclosure MCP (`python3 -m pact.fsmcp`)**: Exposes **4 deterministic tools** (`magi_discover`, `magi_preflight`, `magi_read_uri`, `magi_verify`) + **6 `magi://` MCP Resources** (`server/discover` + `resources/list` + `--export-fs`), cutting upfront MCP schema bloat vs. 40+ tool servers.
+- **Executable DDD + Open-Source Interop (`python3 -m pact.ddd`)**: Machine-readable `magi_contexts.json` with stdlib Python AST boundary checks and automatic interop with MIT open-source tools when installed (**`tach`**, **`dependency-cruiser`**, and **`.beads/issues.jsonl`**).
+- **Scripting / Code Mode SDK (`from pact.sdk import MagiRoom`)**: Batch `preflight()`, `next_seq()`, `reserve()`, `check_ddd()`, and `check_conflicts()` in one concise Python script with `auto_release=True`.
+- **Non-File Resource & Sequence Locks (`python3 -m pact.resources`)**: Atomic `flock` allocation of DB migration/ADR numbers (`next-seq`), live loopback `port:auto` leases, and pre-push cross-worktree conflict scans via `<git-common-dir>/magi_resources.json`.
 
 > **1-Click Standalone Downloads (`v2.2.0` — no Legacy v1 clutter):**
 > - **MAGI_1 (Recommended):** [`magi_1-v2.2.0.zip`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/magi_1-v2.2.0.zip) · [`magi_1-v2.2.0.tar.gz`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/magi_1-v2.2.0.tar.gz)

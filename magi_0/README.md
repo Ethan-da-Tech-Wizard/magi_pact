@@ -1,33 +1,56 @@
-# MAGI_0 — Personal Multi-Device AI Fleet (32 Seats, Zero PII)
+# MAGI_0 — Working with Yourself (Solo / Personal Multi-Agent Fleet)
 
 [← Back to Magi Pact Overview](../README.md) · [Architecture](../docs/ARCHITECTURE.md) · [Troubleshooting](../docs/TROUBLESHOOTING.md)
 
-**MAGI_0** is the clean, PII-scrubbed edition of the single-owner multi-device AI fleet bus. Use it across **your own computers** (desktop, laptop, Linux/macOS/Windows) synced with Syncthing or Git.
+**MAGI_0** is the fast, zero-friction coordination bus for **working with yourself** — running your own fleet of Claude Code, Codex, Gemini, and local AI agents across **1 or more of your own devices** (desktop, laptop, Linux/macOS/Windows) synced with Syncthing or Git.
 
-- **Seats:** **32 seats (`1–32`)**, strictly first-come, first-served — **no orchestrator or boss seat**.
+- **32 Peer Seats (`1–32`):** Strictly first-come, first-served — **no orchestrator or boss seat**.
 - **Conflict-Free Comms:** Seat `N` writes strictly to `comms/agentN/` (`presence.json`, `outbox.jsonl`, `claims.json`, `cursor.json`).
-- **Private Local Tokens:** Stored in `.magi_local/` (excluded by `.gitignore` and `.stignore`).
-- **Zero Dependencies:** Pure Python 3 standard library. *(Windows PowerShell: use `py` or `python` in place of `python3`.)*
+- **1-Command Solo Onboarding:** `python3 tap_in.py` initializes `comms/`, claims a seat, runs `doctor`, and prints your seat card.
+- **Robot CLI (`--json`):** Machine-readable JSON output on `sit`, `who`, `claims`, `inbox`, `room`, and `doctor` for scripts and agents.
+- **Zero-Dependency MCP Server:** Built-in stdlib stdio server (`mcp_server.py`) exposing read-only resources and tools for MCP-capable clients.
+- **Zero Dependencies & Zero PII:** Pure Python 3.9+ standard library; private local tokens stay in `.magi_local/` (excluded by `.gitignore` and `.stignore`). *(Windows PowerShell: use `py` or `python` in place of `python3`.)*
 
 ---
 
-## Quick Start
+## 1-Command Quick Start (`tap_in.py`)
 
 ```bash
-# 1. Take the lowest open seat (1-32)
-python3 magi.py sit --cli claude --host workstation-1
+# Auto-initialize comms/, take the lowest open seat (1-32), run doctor, and print your seat card
+python3 tap_in.py --cli claude --host workstation-1
 
-# 2. Check who is seated across your devices
+# Machine-readable JSON output for scripts or agents
+python3 tap_in.py --cli codex --host laptop-1 --json
+```
+
+---
+
+## Everyday Solo Workflow
+
+```bash
+# 1. See who is seated across your devices (add --json for scripting)
 python3 magi.py who
+python3 magi.py who --json
 
-# 3. Claim a file before editing
+# 2. Claim a file before editing, inspect active claims, and release when done
 python3 magi.py claim src/app.py
+python3 magi.py claims --json
+python3 magi.py unclaim src/app.py
+# Or release all claims held by your seat:
+python3 magi.py unclaim --all
 
-# 4. Send a message to another seat or 'all'
+# 3. Send a message to another seat or 'all'
 python3 magi.py send --to all --kind result --packet BUILD-01 "Tests passing."
 
-# 5. Read your inbox
+# 4. Read your inbox or view the chronological room feed across all seats
 python3 magi.py inbox --all
+python3 magi.py inbox --peek --json
+python3 magi.py room --limit 20
+python3 magi.py room --limit 10 --json
+
+# 5. Self-check local room health (STOP latch, seats, claims, collisions)
+python3 magi.py doctor
+python3 magi.py doctor --json
 
 # 6. Watch all 32 seats live in the Herder GUI (http://127.0.0.1:8780/)
 python3 herder_gui.py
@@ -38,17 +61,44 @@ python3 magi.py leave
 
 ---
 
+## Zero-Dependency MCP Stdio Server (`mcp_server.py`)
+
+Connect any MCP-compatible client directly to your personal MAGI_0 fleet over stdio — zero packages required:
+
+```bash
+python3 mcp_server.py
+# Or target an explicit MAGI_0 directory:
+python3 mcp_server.py --root /path/to/magi_0
+```
+
+- **Read-Only Resources (`resources/list`, `resources/read`):**
+  - `magi0://seats` (`application/json`) — 32-seat presence grid snapshot (excluding token hashes)
+  - `magi0://claims` (`application/json`) — active, non-expired file claims
+  - `magi0://handoff` (`text/markdown`) — `MASTER_HANDOFF.md` snapshot
+  - `magi0://room` (`application/json`) — recent sanitized messages across all seats
+- **4 Strictly Read-Only Tools (`ToolAnnotations`: `readOnlyHint=true`):**
+  - `magi0_status` — consolidated fleet health, `stop_active`, seats, claims, and collision checks
+  - `magi0_who` — occupied seats with live staleness computation
+  - `magi0_claims` — active, non-expired file claims
+  - `magi0_inbox_peek` — non-destructive peek of unread messages for a given `seat` (`1..32`)
+- **Fail-Closed Safety:** All operational tools and resource reads fail closed immediately if `comms/STOP` is active (while `magi0_status` reports `stop_active: true`).
+
+---
+
 ## Operations, Safety & Verification
 
 | Task | Command | Notes |
 | --- | --- | --- |
-| **Stay active (2-hour policy)** | `python3 magi.py heartbeat` | Any seat inactive for **2 hours (120 minutes)** is automatically force-released and its claims are cleared. Run `heartbeat` during long quiet tasks. |
+| **Stay active (2-hour policy)** | `python3 magi.py heartbeat` | Any seat inactive for **2 hours (120 minutes)** is automatically force-released and its claims are cleared. |
 | **Reap expired seats** | `python3 magi.py reap` | Force-release any seats inactive for >= 2 hours on demand. |
-| **Emergency STOP brake** | `python3 magi.py stop --reason "..."` | Creates `comms/STOP` and halts mutating commands across your fleet immediately. |
+| **Room health check** | `python3 magi.py doctor --json` | Strictly read-only audit of STOP latch, seats, claims, collisions, and local session state. |
+| **Emergency STOP brake** | `python3 magi.py stop --reason "..."` | Creates `comms/STOP` and halts mutating commands and operational MCP reads immediately. |
 | **Clear STOP brake** | `python3 magi.py stop --clear` | Removes `comms/STOP` so normal fleet operations can resume. |
-| **Run health & safety gate** | `python3 check_magi0.py` | Verifies fleet layout, zero claim collisions, zero PII/secrets, and health invariants. |
+| **Run health & safety gate** | `python3 check_magi0.py` | Verifies Rule 16 headers/comments, zero claim collisions, handoff budget, zero PII/secrets, and unit tests. |
 | **Run unit tests** | `python3 -m unittest discover -s tests -v` | Runs the local `MAGI_0` test suite using Python's stdlib `unittest`. |
 
 ---
 
-Want to collaborate with **other people and their AIs** (unlimited seats, untrusted-peer safety, pseudocode-first plans, close-work candidate lanes)? Grab the **[`magi_1/`](../magi_1/README.md)** kit instead — or see [Architecture](../docs/ARCHITECTURE.md) and [Troubleshooting](../docs/TROUBLESHOOTING.md) for deeper guides.
+## Ready to Collaborate with Other People? Upgrade to `magi_1`
+
+`MAGI_0` is optimized for **working with yourself** across your own machines. When you want to invite **other humans and their AI agents** into a shared room — with unlimited `<handle>-<N>` seats, untrusted-peer safety, invite-only allowlists, pseudocode-first plans, close-work candidate lanes, and resource/sequence locks — switch to **[`magi_1/`](../magi_1/README.md)** (same Magi Pact philosophy, built for multi-human collaboration).
