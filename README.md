@@ -85,10 +85,10 @@ Native subagents in **VS Code, Claude Code, Cursor, and Codex** are genuinely gr
 | **[`magi_1/`](magi_1/README.md)** | Solo, Pair, or Group (3+) collaboration | Unlimited (`<handle>-<N>`) | 1-command `tap_in.py`, HTTPS Herder GUI, `plans/` specs, `candidates/` close-work lane, allowlist/STOP, `check_magi1.py` |
 | **[`magi_0/`](magi_0/README.md)** | Personal multi-device fleet (Syncthing/Git) | 32 fixed (`1–32`) | PII-scrubbed template, per-seat outbox & claims, local Herder GUI, `check_magi0.py` gate |
 
-> **1-Click Standalone Downloads (`v2.1.0` — no Legacy v1 clutter):**
-> - **MAGI_1 (Recommended):** [`magi_1-v2.1.0.zip`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.1.0/magi_1-v2.1.0.zip) · [`magi_1-v2.1.0.tar.gz`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.1.0/magi_1-v2.1.0.tar.gz)
-> - **MAGI_0 (Personal Fleet):** [`magi_0-v2.1.0.zip`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.1.0/magi_0-v2.1.0.zip) · [`magi_0-v2.1.0.tar.gz`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.1.0/magi_0-v2.1.0.tar.gz)
-> - **Integrity & Release Notes:** [`SHA256SUMS.txt`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.1.0/SHA256SUMS.txt) · [All Releases](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/tag/v2.1.0) *(or build locally with `python3 scripts/package_editions.py --version v2.1.0 --out-dir dist`)*
+> **1-Click Standalone Downloads (`v2.2.0` — no Legacy v1 clutter):**
+> - **MAGI_1 (Recommended):** [`magi_1-v2.2.0.zip`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/magi_1-v2.2.0.zip) · [`magi_1-v2.2.0.tar.gz`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/magi_1-v2.2.0.tar.gz)
+> - **MAGI_0 (Personal Fleet):** [`magi_0-v2.2.0.zip`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/magi_0-v2.2.0.zip) · [`magi_0-v2.2.0.tar.gz`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/magi_0-v2.2.0.tar.gz)
+> - **Integrity & Release Notes:** [`SHA256SUMS.txt`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/SHA256SUMS.txt) · [All Releases](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/tag/v2.2.0) *(or build locally with `python3 scripts/package_editions.py --version v2.2.0 --out-dir dist`)*
 
 ### 3 Built-In Work Modes (`MAGI_1`)
 
@@ -126,11 +126,21 @@ python3 herder_gui.py --https --open  # Local HTTPS (TLS 1.2+) Herder GUI on htt
 ```
 *(Omit `--https` to serve plain loopback HTTP on `http://127.0.0.1:8781/`. All POST actions require a per-session 256-bit `X-Herder-Token` and loopback `Origin` validation.)*
 
-### Connect Claude Code / Cursor / Codex via MCP (`magi_1/mcp_server.py`)
+### Connect Claude Code / Codex / Cursor / VS Code via MCP (`magi_1/mcp_server.py`)
+
+`magi_1/mcp_server.py` is the **canonical zero-dependency Python stdlib `stdio` MCP server** exposing all **6 read-only MAGI_1 tools** (`magi_status`, `magi_who`, `magi_claims`, `magi_check_claim`, `magi_inbox_peek`, `magi_check_static`) with MCP `ToolAnnotations` (`readOnlyHint: true`), strict `additionalProperties: false` schemas, path-traversal/symlink containment, and fail-closed `comms/STOP` enforcement. Add it to your MCP config (`.mcp.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, or Codex/Antigravity MCP settings):
+
 ```json
-{"mcpServers": {"magi-pact": {"command": "python3", "args": ["-B", "magi_1/mcp_server.py"]}}}
+{
+  "mcpServers": {
+    "magi-pact": {
+      "command": "python3",
+      "args": ["-B", "magi_1/mcp_server.py", "--root", "./my_magi_room"]
+    }
+  }
+}
 ```
-*Zero-dependency JSON-RPC 2.0 stdio MCP server exposing 5 read-only tools (`magi_who`, `magi_claims`, `magi_inbox_peek`, `magi_check_static`, `magi_status`) with `readOnlyHint: true` and strict root containment.*
+*(Omit `--root` when running inside a `MAGI_1` room folder, or pass `--room` / set `MAGI_ROOM=/path/to/room`. Works with Claude Code, Codex CLI, Cursor, VS Code, Antigravity, and local Ollama MCP bridges. `magi_1/magi_mcp.py` is retained as a backwards-compatible 4-tool alias.)*
 
 ### Start a Personal `MAGI_0` Multi-Device Fleet
 ```bash
@@ -139,22 +149,6 @@ cp -r magi_pact/magi_0 ./my_personal_fleet && cd my_personal_fleet
 python3 magi.py sit --cli <claude|codex|gemini|antigravity> --host workstation-1
 ```
 Sync `./my_personal_fleet` across your own machines using Syncthing (keep `.stignore`) or a private Git repo (keep `.gitignore`).
-
-### Plug Into Claude Code / Codex / Cursor / VS Code via MCP
-
-`magi_1/magi_mcp.py` is a **zero-dependency Python stdlib `stdio` MCP server** (`magi_room_status`, `magi_who`, `magi_claims`, `magi_check_claim`) with strict schemas, path-traversal/symlink guards, and fail-closed `comms/STOP` enforcement. Add it to your MCP config (`.mcp.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, or Codex/Antigravity MCP settings):
-
-```json
-{
-  "mcpServers": {
-    "magi-pact": {
-      "command": "python3",
-      "args": ["magi_1/magi_mcp.py", "--room", "./my_magi_room"]
-    }
-  }
-}
-```
-*(Or omit `--room` when running inside a `MAGI_1` room folder, or set `MAGI_ROOM=/path/to/room`. Works with Claude Code, Codex CLI, Cursor, VS Code, Antigravity, and local Ollama MCP bridges.)*
 
 ### Cross-Platform Support (4 OSes)
 
@@ -211,7 +205,8 @@ flowchart TD
 magi_pact/
 ├── magi_1/                     # Standalone MAGI_1 kit (Solo / Pair / Group 3+)
 │   ├── magi.py                 # Zero-dependency cross-platform CLI (21 commands)
-│   ├── magi_mcp.py             # Zero-dependency stdlib stdio MCP server (4 tools)
+│   ├── mcp_server.py           # Canonical stdlib stdio MCP server (6 read-only tools)
+│   ├── magi_mcp.py             # Backwards-compatible 4-tool MCP shim/alias
 │   ├── tap_in.py               # 1-command interactive human onboarding
 │   ├── herder_gui.py           # Loopback HTTPS/HTTP host dashboard (127.0.0.1:8781)
 │   ├── check_magi1.py          # Automated Rule 16, collision, PII, YARA & test gate

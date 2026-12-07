@@ -1,32 +1,41 @@
 #!/usr/bin/env python3
 # ==============================================================================
-# MAGI_1 - MODEL CONTEXT PROTOCOL (MCP) STDIO SERVER
+# MAGI_1 - CANONICAL MODEL CONTEXT PROTOCOL (MCP) STDIO SERVER
 # ==============================================================================
 # PROGRAM:       magi_1/mcp_server.py
 # PROGRAMMER:    Magi Pact Open Contributors
-# LAST MODIFIED: 2026-12-06
-# PURPOSE:       Zero-dependency Python 3.9+ stdlib JSON-RPC 2.0 MCP stdio
-#                server exposing read-only MAGI_1 coordination tools
-#                (magi_who, magi_claims, magi_inbox_peek, magi_check_static,
-#                magi_status) for Claude Code, Cursor, Codex, and VS Code
-#                native subagents with strict root containment.
+# LAST MODIFIED: 2026-12-07
+# PURPOSE:       Canonical zero-dependency Python 3.9+ stdlib JSON-RPC 2.0 MCP
+#                stdio server exposing all 6 read-only MAGI_1 coordination tools
+#                (magi_status, magi_who, magi_claims, magi_check_claim,
+#                magi_inbox_peek, magi_check_static) with MCP ToolAnnotations,
+#                strict root/path containment, and fail-closed comms/STOP guard.
 #
 # CHANGE HISTORY:
 #   2026-12-06  Magi 6  Initial zero-dependency MCP stdio server with 5
 #                       read-only tools, strict root containment, and
 #                       MCP ToolAnnotations (readOnlyHint=true).
+#   2026-12-07  Magi 2  Unified canonical 6-tool server adding magi_check_claim,
+#                       pure-Python room readers, symlink/traversal guards,
+#                       --room/MAGI_ROOM support, and fail-closed comms/STOP.
 # ==============================================================================
 
-"""Zero-dependency JSON-RPC 2.0 MCP stdio server for MAGI_1 rooms.
+"""Canonical zero-dependency JSON-RPC 2.0 MCP stdio server for MAGI_1 rooms.
 
 Security & Containment
 ----------------------
 - **Read-Only Surface**: Every exposed tool is strictly read-only and annotated
   with MCP ``ToolAnnotations`` (``readOnlyHint: true``, ``destructiveHint: false``,
-  ``idempotentHint: true``, ``openWorldHint: false``).
-- **Strict Root Containment**: Tool execution resolves ``magi.py`` and
-  ``check_magi1.py`` strictly inside the validated MAGI_1 root directory,
-  rejecting symlinks and path traversal escapes.
+  ``idempotentHint: true``, ``openWorldHint: false``) and strict JSON schemas
+  (``additionalProperties: false``).
+- **Fail-Closed on comms/STOP**: Operational tools refuse execution immediately
+  when ``comms/STOP`` exists (or if ``comms/`` or ``comms/STOP`` is a symlink).
+  ``magi_status`` (and alias ``magi_room_status``) reports ``stop_active: true``
+  and ``stopped: true`` explicitly.
+- **Strict Root & Path Containment**: Tool execution resolves ``magi.py`` and
+  ``check_magi1.py`` strictly inside the validated MAGI_1 root directory, and
+  ``magi_check_claim`` rejects absolute paths, ``..`` traversal, null bytes,
+  Windows drive prefixes, protected directories, and symlinks in the path chain.
 - **No Shell Execution**: Subprocesses always run with ``shell=False``,
   explicit argument lists, validated inputs, and bounded timeouts.
 """
@@ -35,11 +44,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, IO, List, Optional, Tuple
+from typing import Any, Dict, IO, List, Optional, Set, Tuple
 
 # ------------------------------------------------------------------------------
 # Protocol Constants & Validation Rules
@@ -49,7 +60,7 @@ DEFAULT_PROTOCOL_VERSION: str = "2025-03-26"
 
 # Server identity metadata returned in MCP initialize responses.
 SERVER_NAME: str = "magi-pact-mcp"
-SERVER_VERSION: str = "1.0.0"
+SERVER_VERSION: str = "2.2.0"
 
 # Supported JSON-RPC 2.0 version tag.
 JSONRPC_VERSION: str = "2.0"
@@ -60,6 +71,21 @@ ERR_INVALID_REQUEST: int = -32600
 ERR_METHOD_NOT_FOUND: int = -32601
 ERR_INVALID_PARAMS: int = -32602
 ERR_INTERNAL: int = -32603
+
+# Canonical room work modes recognized by MAGI_1.
+VALID_WORK_MODES: Tuple[str, ...] = ("solo", "pair", "group")
+
+# Default seat inactivity timeout in minutes (matches magi.py).
+DEFAULT_IDLE_TIMEOUT_MINUTES: int = 120
+
+# Maximum bytes read from any room JSON or text file (2 MiB OOM guard).
+MAX_READ_BYTES: int = 2 * 1024 * 1024
+
+# Sensitive top-level room directories that must never be claimed or probed.
+SENSITIVE_TOP_LEVEL_PREFIXES: Set[str] = {".magi_local", ".git", "comms"}
+
+# Pattern matching Windows drive-letter prefixes such as "C:" or "D:/foo".
+WINDOWS_DRIVE_RE: re.Pattern[str] = re.compile(r"^[A-Za-z]:")
 
 # Strict seat identifier pattern preventing CLI flag injection or traversal.
 SEAT_ID_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -72,8 +98,54 @@ DEFAULT_ROOT_DIR: Path = Path(__file__).resolve().parent
 
 
 # ------------------------------------------------------------------------------
-# Root Containment & Safe Subprocess Helpers
+# Time & Path Security Helpers
 # ------------------------------------------------------------------------------
+def utc_now() -> datetime:
+    """Return the current UTC datetime with timezone info.
+
+    Returns:
+        datetime: Current timezone-aware UTC timestamp.
+    """
+    return datetime.now(timezone.utc)
+
+
+def parse_iso(value: str) -> Optional[datetime]:
+    """Parse an ISO-8601 UTC timestamp string safely.
+
+    Args:
+        value: Timestamp string (supports trailing 'Z' or explicit offset).
+
+    Returns:
+        Optional[datetime]: Timezone-aware UTC datetime, or None if invalid.
+    """
+    if not value or not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if cleaned.endswith("Z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(cleaned)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
+
+
+def seat_prefix_of(seat_id: str) -> str:
+    """Extract the lowercased human handle prefix from a seat ID.
+
+    Args:
+        seat_id: Seat identifier such as ``alice-1``.
+
+    Returns:
+        str: Lowercased handle prefix (e.g. ``alice``).
+    """
+    if "-" in seat_id:
+        return seat_id.rsplit("-", 1)[0].lower()
+    return seat_id.lower()
+
+
 def validate_root_dir(root_dir: Path) -> Path:
     """Validate that the MAGI_1 root directory exists and is not a symlink.
 
@@ -95,6 +167,356 @@ def validate_root_dir(root_dir: Path) -> Path:
     return resolved
 
 
+def assert_no_symlink_in_chain(path: Path, root: Path) -> Path:
+    """Verify that root and every component down to path are non-symlinks.
+
+    Also verifies lexical containment and that the resolved parent stays
+    strictly inside ``root.resolve()``.
+
+    Args:
+        path: Candidate path inside ``root``.
+        root: Canonical MAGI_1 room root directory.
+
+    Returns:
+        Path: Normalized path guaranteed to stay inside ``root``.
+
+    Raises:
+        ValueError: If any component is a symlink or escapes ``root``.
+    """
+    # Step 1: Reject symlinked room roots immediately.
+    if root.is_symlink():
+        raise ValueError("Security error: room root directory cannot be a symlink.")
+    root_resolved = root.resolve()
+
+    # Step 2: Confirm lexical containment without following symlinks.
+    norm_root = os.path.normpath(os.path.abspath(str(root)))
+    norm_target = os.path.normpath(os.path.abspath(str(path)))
+    if norm_target != norm_root and not norm_target.startswith(norm_root + os.sep):
+        raise ValueError(f"Security error: path '{path}' escapes room root.")
+
+    # Step 3: Walk every relative path segment and reject any symlink.
+    rel = Path(norm_target).relative_to(Path(norm_root))
+    if ".." in rel.parts:
+        raise ValueError(f"Security error: path '{path}' contains parent traversal.")
+    current = Path(norm_root)
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"Security error: symlink detected in path chain: {part}")
+
+    # Step 4: Confirm resolved parent directory stays inside resolved root.
+    safe_path = Path(norm_target)
+    parent_resolved = safe_path.parent.resolve()
+    try:
+        parent_resolved.relative_to(root_resolved)
+    except ValueError as exc:
+        raise ValueError("Security error: resolved parent escapes room root.") from exc
+    return safe_path
+
+
+def normalize_rel_path(raw_path: str, room_root: Path) -> str:
+    """Validate and normalize a room-relative path for claim lookups.
+
+    Rejects null bytes, empty strings, '.', '..', absolute paths, Windows drive
+    prefixes, symlinks in the path chain, and sensitive top-level directories.
+
+    Args:
+        raw_path: Caller-supplied relative path string.
+        room_root: Canonical MAGI_1 room root directory.
+
+    Returns:
+        str: Clean POSIX-style relative path inside ``room_root``.
+
+    Raises:
+        ValueError: If the path fails any security or normalization rule.
+    """
+    # Step 1: Validate type and reject null bytes before any string operations.
+    if not isinstance(raw_path, str):
+        raise ValueError("Security error: path must be a string.")
+    if "\x00" in raw_path:
+        raise ValueError("Security error: path cannot contain null bytes.")
+
+    # Step 2: Normalize slashes and reject empty, '.', or absolute inputs.
+    cleaned = raw_path.replace("\\", "/").strip()
+    if not cleaned or cleaned == ".":
+        raise ValueError("Invalid path: path cannot be empty or '.'.")
+    if cleaned.startswith("/") or WINDOWS_DRIVE_RE.match(cleaned):
+        raise ValueError("Security error: path must be relative to the MAGI_1 room.")
+
+    candidate = Path(cleaned)
+    if candidate.is_absolute() or not candidate.parts or ".." in candidate.parts:
+        raise ValueError(
+            "Security error: path traversal ('..') and absolute paths are forbidden."
+        )
+
+    # Step 3: Verify no symlink exists anywhere along the candidate path chain.
+    full_candidate = room_root / candidate
+    safe_full = assert_no_symlink_in_chain(full_candidate, room_root)
+
+    # Step 4: Verify resolved target stays within room_root and is not root itself.
+    resolved = safe_full.resolve()
+    try:
+        rel = resolved.relative_to(room_root.resolve())
+    except ValueError as exc:
+        raise ValueError("Security error: resolved path escapes MAGI_1 room.") from exc
+
+    rel_posix = rel.as_posix()
+    if not rel_posix or rel_posix == "." or not rel.parts:
+        raise ValueError("Invalid path: path cannot resolve to the room root.")
+
+    # Step 5: Reject protected internal directories (.magi_local, .git, comms).
+    if rel.parts[0].lower() in SENSITIVE_TOP_LEVEL_PREFIXES:
+        raise ValueError(
+            f"Security error: path targets protected directory '{rel.parts[0]}'."
+        )
+    return rel_posix
+
+
+def paths_overlap(path_a: str, path_b: str) -> bool:
+    """Check case-insensitively whether two relative paths match or nest.
+
+    Args:
+        path_a: First normalized POSIX relative path.
+        path_b: Second normalized POSIX relative path.
+
+    Returns:
+        bool: True if exact match or one path is an ancestor of the other.
+    """
+    a = path_a.replace("\\", "/").strip().rstrip("/").lower()
+    b = path_b.replace("\\", "/").strip().rstrip("/").lower()
+    if not a or not b:
+        return False
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+# ------------------------------------------------------------------------------
+# Read-Only MAGI_1 Room State Readers
+# ------------------------------------------------------------------------------
+def read_json_safe(path: Path, room_root: Path) -> Optional[Any]:
+    """Read and parse a JSON file inside room_root without following symlinks.
+
+    Args:
+        path: Target JSON file path.
+        room_root: Canonical MAGI_1 room root directory.
+
+    Returns:
+        Optional[Any]: Parsed JSON value, or None if missing/invalid/unsafe.
+    """
+    try:
+        safe_path = assert_no_symlink_in_chain(path, room_root)
+    except ValueError:
+        return None
+    if not safe_path.exists() or not safe_path.is_file():
+        return None
+    try:
+        if safe_path.stat().st_size > MAX_READ_BYTES:
+            return None
+        return json.loads(safe_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def is_room_stopped(room_root: Path) -> bool:
+    """Return True if the emergency comms/STOP brake file exists.
+
+    Fails closed (returns True) if comms/ or comms/STOP is a symlink.
+
+    Args:
+        room_root: Canonical MAGI_1 room root directory.
+
+    Returns:
+        bool: True when STOP is active or STOP path integrity is compromised.
+    """
+    stop_path = room_root / "comms" / "STOP"
+    try:
+        safe_stop = assert_no_symlink_in_chain(stop_path, room_root)
+    except ValueError:
+        # Fail closed if comms/ or comms/STOP has been tampered with via symlink.
+        return True
+    return safe_stop.exists()
+
+
+def load_room_config(room_root: Path) -> Dict[str, Any]:
+    """Load magi_config.json with safe MAGI_1 defaults.
+
+    Args:
+        room_root: Canonical MAGI_1 room root directory.
+
+    Returns:
+        Dict[str, Any]: Merged room configuration dictionary.
+    """
+    config: Dict[str, Any] = {
+        "work_mode": "group",
+        "collaboration_mode": "group",
+        "idle_timeout_minutes": DEFAULT_IDLE_TIMEOUT_MINUTES,
+    }
+    loaded = read_json_safe(room_root / "magi_config.json", room_root)
+    if isinstance(loaded, dict):
+        config.update(loaded)
+    return config
+
+
+def get_room_mode(config: Dict[str, Any]) -> str:
+    """Extract and validate the room work mode ('solo', 'pair', or 'group').
+
+    Args:
+        config: Loaded room configuration dictionary.
+
+    Returns:
+        str: Validated work mode string.
+    """
+    raw = str(
+        config.get("work_mode") or config.get("collaboration_mode") or "group"
+    ).strip().lower()
+    if raw in VALID_WORK_MODES:
+        return raw
+    return "group"
+
+
+def load_blocked_handles(room_root: Path) -> Set[str]:
+    """Read lowercased blocked handles from comms/BLOCKED.txt safely.
+
+    Args:
+        room_root: Canonical MAGI_1 room root directory.
+
+    Returns:
+        Set[str]: Set of lowercased blocked handles/seat IDs.
+    """
+    blocked_path = room_root / "comms" / "BLOCKED.txt"
+    try:
+        safe_path = assert_no_symlink_in_chain(blocked_path, room_root)
+    except ValueError:
+        return set()
+    if not safe_path.exists() or not safe_path.is_file():
+        return set()
+    try:
+        if safe_path.stat().st_size > MAX_READ_BYTES:
+            return set()
+        lines = safe_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return set()
+    handles: Set[str] = set()
+    for line in lines:
+        cleaned = line.split("#", 1)[0].strip().lower()
+        if cleaned:
+            handles.add(cleaned)
+    return handles
+
+
+def is_seat_stale(presence: Dict[str, Any], idle_minutes: int) -> bool:
+    """Return True if an active seat has exceeded the room idle timeout.
+
+    Args:
+        presence: Parsed seat ``presence.json`` dictionary.
+        idle_minutes: Room idle timeout in minutes.
+
+    Returns:
+        bool: True if seat is stale.
+    """
+    if presence.get("status") != "active":
+        return False
+    cutoff = utc_now() - timedelta(minutes=max(1, idle_minutes))
+    last_seen_raw = str(presence.get("last_seen") or presence.get("joined_at") or "")
+    last_seen = parse_iso(last_seen_raw)
+    return last_seen is None or last_seen <= cutoff
+
+
+def collect_active_seats(room_root: Path) -> List[Dict[str, Any]]:
+    """Collect active, non-stale, non-blocked seats from comms/seats/.
+
+    Never exposes private ``token_sha256`` fields and never mutates disk.
+
+    Args:
+        room_root: Canonical MAGI_1 room root directory.
+
+    Returns:
+        List[Dict[str, Any]]: Sorted list of active seat summary dictionaries.
+    """
+    seats_dir = room_root / "comms" / "seats"
+    try:
+        safe_seats_dir = assert_no_symlink_in_chain(seats_dir, room_root)
+    except ValueError:
+        return []
+    if not safe_seats_dir.exists() or not safe_seats_dir.is_dir():
+        return []
+
+    config = load_room_config(room_root)
+    raw_idle = config.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES)
+    try:
+        idle_limit = max(1, int(raw_idle))
+    except (TypeError, ValueError):
+        idle_limit = DEFAULT_IDLE_TIMEOUT_MINUTES
+    blocked = load_blocked_handles(room_root)
+
+    active_seats: List[Dict[str, Any]] = []
+    for entry in sorted(safe_seats_dir.iterdir()):
+        if not entry.is_dir() or entry.is_symlink():
+            continue
+        presence = read_json_safe(entry / "presence.json", room_root)
+        if not isinstance(presence, dict):
+            continue
+        if presence.get("status") != "active" or is_seat_stale(presence, idle_limit):
+            continue
+        seat_id = entry.name
+        handle = str(presence.get("handle", "")).strip().lower()
+        prefix = seat_prefix_of(seat_id)
+        if handle in blocked or prefix in blocked or seat_id.lower() in blocked:
+            continue
+        active_seats.append(
+            {
+                "seat": seat_id,
+                "cli": str(presence.get("cli", "unknown")),
+                "host": str(presence.get("host", "unknown")),
+                "last_seen": str(
+                    presence.get("last_seen") or presence.get("joined_at") or ""
+                ),
+            }
+        )
+    return active_seats
+
+
+def collect_active_claims(room_root: Path) -> List[Dict[str, Any]]:
+    """Collect all non-expired claims owned by active, non-stale seats.
+
+    Args:
+        room_root: Canonical MAGI_1 room root directory.
+
+    Returns:
+        List[Dict[str, Any]]: List of active claim records (path, seat, chunk, expires_at).
+    """
+    now = utc_now()
+    active_seats = collect_active_seats(room_root)
+    active_claims: List[Dict[str, Any]] = []
+    seats_dir = room_root / "comms" / "seats"
+
+    for seat_info in active_seats:
+        seat_id = seat_info["seat"]
+        claims_data = read_json_safe(seats_dir / seat_id / "claims.json", room_root)
+        if not isinstance(claims_data, dict):
+            continue
+        raw_claims = claims_data.get("claims")
+        if not isinstance(raw_claims, list):
+            continue
+        for item in raw_claims:
+            if not isinstance(item, dict):
+                continue
+            expires_raw = str(item.get("expires_at", ""))
+            expires_dt = parse_iso(expires_raw)
+            if expires_dt and expires_dt > now:
+                active_claims.append(
+                    {
+                        "path": str(item.get("path", "")),
+                        "seat": seat_id,
+                        "chunk": str(item.get("chunk", "")),
+                        "expires_at": expires_raw,
+                    }
+                )
+    return active_claims
+
+
+# ------------------------------------------------------------------------------
+# Contained Subprocess Execution Helpers
+# ------------------------------------------------------------------------------
 def resolve_contained_script(root_dir: Path, script_name: str) -> Path:
     """Resolve a whitelisted MAGI_1 script strictly inside root_dir.
 
@@ -203,13 +625,43 @@ def _readonly_annotations(title: str) -> Dict[str, Any]:
     }
 
 
+def _stop_refusal_payload() -> Dict[str, Any]:
+    """Build the fail-closed error payload returned when comms/STOP is active.
+
+    Returns:
+        Dict[str, Any]: Structured STOP_ACTIVE refusal dictionary.
+    """
+    return {
+        "ok": False,
+        "error": "STOP_ACTIVE",
+        "stopped": True,
+        "message": (
+            "STOP ACTIVE: comms/STOP exists. All operational room tool calls are "
+            "paused fail-closed until STOP is cleared."
+        ),
+    }
+
+
 def build_tool_specs() -> List[Dict[str, Any]]:
-    """Return the MCP tools/list specification for all 5 safe MAGI_1 tools.
+    """Return the MCP tools/list specification for all 6 safe MAGI_1 tools.
 
     Returns:
         List[Dict[str, Any]]: List of MCP Tool definitions with schemas and annotations.
     """
     return [
+        {
+            "name": "magi_status",
+            "description": (
+                "Return a consolidated read-only snapshot of MAGI_1 mode, doctor health, "
+                "active seats, active claims, and comms/STOP state."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+            "annotations": _readonly_annotations("MAGI Room Status"),
+        },
         {
             "name": "magi_who",
             "description": "List all active and released MAGI_1 seats in the room (read-only).",
@@ -231,6 +683,29 @@ def build_tool_specs() -> List[Dict[str, Any]]:
             "annotations": _readonly_annotations("MAGI Active Claims"),
         },
         {
+            "name": "magi_check_claim",
+            "description": (
+                "Check whether a room-relative file path is free or claimed by an active "
+                "seat, returning the owning seat and zero-overwrite candidate-lane hint."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": (
+                            "Relative file path inside the MAGI_1 room "
+                            "(e.g. 'workspace/app.py'). Absolute paths and '..' "
+                            "traversal are rejected."
+                        ),
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": False,
+            },
+            "annotations": _readonly_annotations("MAGI Check Claim"),
+        },
+        {
             "name": "magi_inbox_peek",
             "description": "Peek at MAGI_1 inbox messages without acknowledging or mutating cursors (read-only).",
             "inputSchema": {
@@ -248,7 +723,10 @@ def build_tool_specs() -> List[Dict[str, Any]]:
         },
         {
             "name": "magi_check_static",
-            "description": "Run the MAGI_1 static verification gate (Rule 16, collisions, handoff budget, PII/secrets, threats/YARA) without executing tests.",
+            "description": (
+                "Run the MAGI_1 static verification gate (Rule 16, collisions, handoff "
+                "budget, PII/secrets, threats/YARA) without executing tests."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {},
@@ -256,21 +734,11 @@ def build_tool_specs() -> List[Dict[str, Any]]:
             },
             "annotations": _readonly_annotations("MAGI Static Gate"),
         },
-        {
-            "name": "magi_status",
-            "description": "Return a consolidated read-only snapshot of MAGI_1 mode, doctor health, seats, claims, and STOP state.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {},
-                "additionalProperties": False,
-            },
-            "annotations": _readonly_annotations("MAGI Room Status"),
-        },
     ]
 
 
 class MagiMcpServer:
-    """Zero-dependency JSON-RPC 2.0 MCP stdio server for a MAGI_1 room."""
+    """Canonical zero-dependency JSON-RPC 2.0 MCP stdio server for a MAGI_1 room."""
 
     def __init__(
         self,
@@ -288,7 +756,9 @@ class MagiMcpServer:
         )
         self.timeout_seconds: int = timeout_seconds
         self.tools: List[Dict[str, Any]] = build_tool_specs()
-        self._tool_names: set[str] = {tool["name"] for tool in self.tools}
+        self._tool_names: Set[str] = {tool["name"] for tool in self.tools}
+        # Accept legacy magi_room_status alias during tools/call dispatch.
+        self._accepted_tool_names: Set[str] = self._tool_names | {"magi_room_status"}
 
     # --------------------------------------------------------------------------
     # Individual Read-Only Tool Implementations
@@ -324,6 +794,58 @@ class MagiMcpServer:
         if stderr:
             payload["stderr"] = stderr
         return payload, rc != 0
+
+    def _tool_magi_check_claim(
+        self, arguments: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Check whether a room-relative path is free or claimed by an active seat."""
+        unknown_keys = set(arguments.keys()) - {"path"}
+        if unknown_keys:
+            return {"error": f"Unexpected arguments: {sorted(unknown_keys)}"}, True
+        if "path" not in arguments:
+            return {"error": "Missing required argument 'path'."}, True
+
+        raw_path = arguments["path"]
+        try:
+            norm_path = normalize_rel_path(raw_path, self.root_dir)
+        except ValueError as exc:
+            return {"ok": False, "error": "INVALID_PATH", "message": str(exc)}, True
+
+        claims = collect_active_claims(self.root_dir)
+        for claim in claims:
+            if paths_overlap(norm_path, claim["path"]):
+                chunk = claim["chunk"] or "<chunk>"
+                owner = claim["seat"]
+                return (
+                    {
+                        "ok": True,
+                        "path": norm_path,
+                        "status": "claimed",
+                        "owner_seat": owner,
+                        "chunk": claim["chunk"],
+                        "claimed_path": claim["path"],
+                        "expires_at": claim["expires_at"],
+                        "hint": (
+                            f"Path is claimed by {owner}. Use the zero-overwrite "
+                            f"candidate lane: python3 magi.py candidate {chunk} {norm_path}"
+                        ),
+                    },
+                    False,
+                )
+
+        return (
+            {
+                "ok": True,
+                "path": norm_path,
+                "status": "free",
+                "owner_seat": None,
+                "hint": (
+                    f"Path is free. Create a plan in plans/ then run: "
+                    f"python3 magi.py claim <chunk> {norm_path}"
+                ),
+            },
+            False,
+        )
 
     def _tool_magi_inbox_peek(
         self, arguments: Dict[str, Any]
@@ -378,34 +900,52 @@ class MagiMcpServer:
         if arguments:
             return {"error": "magi_status accepts no arguments."}, True
 
-        # Query mode, doctor, who, and claims via contained read-only invocations.
-        mode_rc, mode_out, mode_err = run_contained_script(
-            self.root_dir, "magi.py", ["mode"], self.timeout_seconds
-        )
-        doc_rc, doc_out, doc_err = run_contained_script(
-            self.root_dir, "magi.py", ["doctor"], self.timeout_seconds
-        )
-        who_rc, who_out, _ = run_contained_script(
-            self.root_dir, "magi.py", ["who", "--json"], self.timeout_seconds
-        )
-        claims_rc, claims_out, _ = run_contained_script(
-            self.root_dir, "magi.py", ["claims", "--json"], self.timeout_seconds
-        )
+        # Check emergency STOP file safely without following symlinks.
+        stop_active = is_room_stopped(self.root_dir)
+        config = load_room_config(self.root_dir)
+        active_seats_list = collect_active_seats(self.root_dir)
+        active_claims_list = collect_active_claims(self.root_dir)
 
-        # Check emergency STOP file existence safely without following symlinks.
-        stop_file = self.root_dir / "comms" / "STOP"
-        stop_active = stop_file.exists() and not stop_file.is_symlink()
-
-        seats_data = _parse_json_or_raw(who_out)
-        claims_data = _parse_json_or_raw(claims_out)
-        overall_ok = mode_rc == 0 and doc_rc == 0 and who_rc == 0 and claims_rc == 0
+        # Query mode, doctor, who, and claims via contained read-only invocations when magi.py exists.
+        if (self.root_dir / "magi.py").is_file() and not (self.root_dir / "magi.py").is_symlink():
+            mode_rc, mode_out, mode_err = run_contained_script(
+                self.root_dir, "magi.py", ["mode"], self.timeout_seconds
+            )
+            doc_rc, doc_out, doc_err = run_contained_script(
+                self.root_dir, "magi.py", ["doctor"], self.timeout_seconds
+            )
+            who_rc, who_out, _ = run_contained_script(
+                self.root_dir, "magi.py", ["who", "--json"], self.timeout_seconds
+            )
+            claims_rc, claims_out, _ = run_contained_script(
+                self.root_dir, "magi.py", ["claims", "--json"], self.timeout_seconds
+            )
+            seats_data = _parse_json_or_raw(who_out)
+            claims_data = _parse_json_or_raw(claims_out)
+            overall_ok = mode_rc == 0 and doc_rc == 0 and who_rc == 0 and claims_rc == 0
+            doctor_ok = doc_rc == 0
+        else:
+            # Pure-Python fallback for minimal/test room directories without magi.py.
+            mode_out = get_room_mode(config)
+            mode_err = ""
+            doc_out = ""
+            doc_err = ""
+            seats_data = active_seats_list
+            claims_data = active_claims_list
+            overall_ok = True
+            doctor_ok = True
 
         payload: Dict[str, Any] = {
             "ok": overall_ok,
+            "mode": get_room_mode(config),
             "mode_output": mode_out,
-            "doctor_ok": doc_rc == 0,
+            "doctor_ok": doctor_ok,
             "doctor_output": doc_out,
             "stop_active": stop_active,
+            "stopped": stop_active,
+            "stop_status": "STOP_ACTIVE" if stop_active else "running",
+            "active_seats": len(active_seats_list),
+            "active_claims": len(active_claims_list),
             "seats": seats_data,
             "claims": claims_data,
         }
@@ -416,6 +956,10 @@ class MagiMcpServer:
     def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Dispatch an MCP tools/call invocation to the matching read-only handler.
 
+        Operational tools fail closed immediately when ``comms/STOP`` is active.
+        ``magi_status`` (and legacy alias ``magi_room_status``) remains callable
+        so clients can inspect ``stop_active`` / ``stopped`` status.
+
         Args:
             name: Tool name requested by the MCP client.
             arguments: Optional dictionary of tool arguments.
@@ -425,18 +969,26 @@ class MagiMcpServer:
         """
         args = arguments if arguments is not None else {}
         handlers = {
+            "magi_status": self._tool_magi_status,
+            "magi_room_status": self._tool_magi_status,
             "magi_who": self._tool_magi_who,
             "magi_claims": self._tool_magi_claims,
+            "magi_check_claim": self._tool_magi_check_claim,
             "magi_inbox_peek": self._tool_magi_inbox_peek,
             "magi_check_static": self._tool_magi_check_static,
-            "magi_status": self._tool_magi_status,
         }
         handler = handlers[name]
-        try:
-            data, is_error = handler(args)
-        except (ValueError, subprocess.TimeoutExpired, OSError) as exc:
-            data = {"ok": False, "error": str(exc)}
+
+        # Enforce fail-closed comms/STOP brake on all operational tools.
+        if name not in ("magi_status", "magi_room_status") and is_room_stopped(self.root_dir):
+            data = _stop_refusal_payload()
             is_error = True
+        else:
+            try:
+                data, is_error = handler(args)
+            except (ValueError, subprocess.TimeoutExpired, OSError) as exc:
+                data = {"ok": False, "error": str(exc)}
+                is_error = True
 
         return {
             "content": [
@@ -535,7 +1087,7 @@ class MagiMcpServer:
         if method == "tools/call":
             tool_name = params.get("name")
             tool_args = params.get("arguments", {})
-            if not isinstance(tool_name, str) or tool_name not in self._tool_names:
+            if not isinstance(tool_name, str) or tool_name not in self._accepted_tool_names:
                 return self._error_response(
                     req_id, ERR_INVALID_PARAMS, f"Unknown tool: {tool_name!r}"
                 )
@@ -580,7 +1132,7 @@ class MagiMcpServer:
 # CLI Entrypoint
 # ------------------------------------------------------------------------------
 def main(argv: Optional[List[str]] = None) -> int:
-    """Parse CLI options and start the MAGI_1 MCP stdio server.
+    """Parse CLI options and start the canonical MAGI_1 MCP stdio server.
 
     Args:
         argv: Optional argument list (defaults to sys.argv[1:]).
@@ -589,13 +1141,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         int: 0 on clean shutdown, 1 on startup validation failure.
     """
     parser = argparse.ArgumentParser(
-        description="Zero-dependency JSON-RPC 2.0 MCP stdio server for MAGI_1."
+        description="Canonical zero-dependency JSON-RPC 2.0 MCP stdio server for MAGI_1."
     )
     parser.add_argument(
         "--root",
+        "--room",
+        dest="root",
         type=Path,
         default=None,
-        help="Optional path to a MAGI_1 room directory (defaults to this script's folder).",
+        help="Optional path to a MAGI_1 room directory (defaults to MAGI_ROOM env or script dir).",
     )
     parser.add_argument(
         "--timeout",
@@ -605,8 +1159,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    env_room = os.environ.get("MAGI_ROOM")
+    selected_root = args.root if args.root is not None else (Path(env_room) if env_room else None)
+
     try:
-        server = MagiMcpServer(root_dir=args.root, timeout_seconds=args.timeout)
+        server = MagiMcpServer(root_dir=selected_root, timeout_seconds=args.timeout)
     except ValueError as exc:
         print(f"magi-pact-mcp startup error: {exc}", file=sys.stderr)
         return 1

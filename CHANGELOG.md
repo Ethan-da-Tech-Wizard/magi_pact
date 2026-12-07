@@ -5,6 +5,14 @@ All notable changes to **MAGI Pact** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.2.0] - 2026-12-07
+
+### Added
+- **Canonical Native Stdlib MCP Server (`magi_1/mcp_server.py`)**: Unified zero-dependency JSON-RPC 2.0 `stdio` MCP server exposing all 6 read-only MAGI_1 tools (`magi_status`, `magi_who`, `magi_claims`, `magi_check_claim`, `magi_inbox_peek`, `magi_check_static`) with MCP `ToolAnnotations` (`readOnlyHint: true`), strict `additionalProperties: false` schemas, symlink/traversal containment, `--root`/`--room`/`MAGI_ROOM` support, and fail-closed `comms/STOP` enforcement. Retained `magi_1/magi_mcp.py` as a backwards-compatible 4-tool shim.
+- **AAIF Agent Skill Bundle**: Added `.agents/skills/magi-pact/SKILL.md` for Claude Code, Codex CLI, Gemini CLI, Antigravity, and Copilot.
+- **Domain-Driven Design (DDD) & Worktree Engineering Guides**: Added DDD-to-`MAGI_1` guides and `git worktree` parallel-agent documentation.
+- **1-Command Homebrew Install**: Added Homebrew tap install instructions (`brew tap Ethan-da-Tech-Wizard/tap && brew install magi-pact`).
+
 ## [2.1.0] - 2026-12-04
 
 ### Added
@@ -45,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed `FirmwareSafetyGate` pattern matching, `compiler_harness` timeout failure receipts, `reconcile_mesh_shards` return keys, `splits.py` overlap/SHA-256 metrics, and Lua read-only proxy metamethod closures.
 - Removed tracked live coordination state, neutralized local paths, and replaced contact addresses with GitHub Issues and private vulnerability reporting.
 
+[2.2.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/compare/v2.0.0...v2.1.0
 [2.0.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/tag/v1.0.0

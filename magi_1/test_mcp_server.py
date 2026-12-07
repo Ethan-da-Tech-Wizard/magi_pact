@@ -43,13 +43,14 @@ if str(MAGI1_DIR) not in sys.path:
 
 import mcp_server  # noqa: E402
 
-# Canonical set of 5 safe read-only MCP tools exposed by mcp_server.py.
+# Canonical set of 6 safe read-only MCP tools exposed by mcp_server.py.
 EXPECTED_TOOLS = {
+    "magi_status",
     "magi_who",
     "magi_claims",
+    "magi_check_claim",
     "magi_inbox_peek",
     "magi_check_static",
-    "magi_status",
 }
 
 
@@ -149,9 +150,9 @@ class TestMagiMcpServerStdio(unittest.TestCase):
             self.assertTrue(annotations.get("idempotentHint"), tool["name"])
             self.assertFalse(annotations.get("openWorldHint"), tool["name"])
 
-    def test_tools_call_all_five_safe_tools_over_stdio(self) -> None:
-        """Invoke all 5 read-only tools over stdio and validate structured JSON replies."""
-        # Queue one JSON-RPC tools/call request for each of the 5 safe tools.
+    def test_tools_call_all_six_safe_tools_over_stdio(self) -> None:
+        """Invoke all 6 read-only tools over stdio and validate structured JSON replies."""
+        # Queue one JSON-RPC tools/call request for each of the 6 safe tools.
         reqs = [
             json.dumps(
                 {
@@ -193,10 +194,21 @@ class TestMagiMcpServerStdio(unittest.TestCase):
                     "params": {"name": "magi_status", "arguments": {}},
                 }
             ),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 15,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "magi_check_claim",
+                        "arguments": {"path": "workspace/example.py"},
+                    },
+                }
+            ),
         ]
-        # Execute all 5 tool calls in a single stdio session.
+        # Execute all 6 tool calls in a single stdio session.
         replies = run_stdio_session(reqs)
-        self.assertEqual(len(replies), 5)
+        self.assertEqual(len(replies), 6)
 
         # Index results by JSON-RPC request ID for clean assertions.
         by_id = {reply["id"]: reply["result"] for reply in replies}
@@ -230,6 +242,95 @@ class TestMagiMcpServerStdio(unittest.TestCase):
         self.assertTrue(status_data["ok"])
         self.assertTrue(status_data["doctor_ok"])
         self.assertIn("stop_active", status_data)
+        self.assertIn("stopped", status_data)
+
+        # Verify magi_check_claim reports free/claimed status safely.
+        check_data = json.loads(by_id[15]["content"][0]["text"])
+        self.assertFalse(by_id[15]["isError"])
+        self.assertTrue(check_data["ok"])
+        self.assertEqual(check_data["status"], "free")
+
+    def test_comms_stop_fail_closed_and_path_traversal_guard(self) -> None:
+        """Verify comms/STOP refuses operational tools fail-closed while magi_status reports STOP."""
+        # Create an isolated temporary MAGI_1 room containing an active comms/STOP brake.
+        with tempfile.TemporaryDirectory() as tmp:
+            room = Path(tmp)
+            # Populate comms/STOP to trigger the emergency fail-closed halt.
+            (room / "comms").mkdir(parents=True, exist_ok=True)
+            (room / "comms" / "STOP").write_text("halt\n", encoding="utf-8")
+
+            # Queue status plus two operational tools that must refuse under STOP.
+            reqs = [
+                # Status remains readable so clients can inspect STOP state.
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 30,
+                        "method": "tools/call",
+                        "params": {"name": "magi_status", "arguments": {}},
+                    }
+                ),
+                # Operational seat listing must fail closed when STOP exists.
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 31,
+                        "method": "tools/call",
+                        "params": {"name": "magi_who", "arguments": {}},
+                    }
+                ),
+                # Claim collision checks must also fail closed when STOP exists.
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 32,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "magi_check_claim",
+                            "arguments": {"path": "workspace/app.py"},
+                        },
+                    }
+                ),
+            ]
+            # Execute the stdio session against the temporary halted room.
+            replies = run_stdio_session(reqs, root_dir=room)
+            self.assertEqual(len(replies), 3)
+
+            # magi_status remains readable and reports STOP_ACTIVE explicitly.
+            status_data = json.loads(replies[0]["result"]["content"][0]["text"])
+            self.assertFalse(replies[0]["result"]["isError"])
+            self.assertTrue(status_data["stop_active"])
+            self.assertTrue(status_data["stopped"])
+            self.assertEqual(status_data["stop_status"], "STOP_ACTIVE")
+
+            # Operational tools refuse fail-closed with STOP_ACTIVE.
+            for reply in replies[1:]:
+                self.assertTrue(reply["result"]["isError"])
+                err_data = json.loads(reply["result"]["content"][0]["text"])
+                self.assertEqual(err_data["error"], "STOP_ACTIVE")
+                self.assertTrue(err_data["stopped"])
+
+            # Clear STOP and confirm traversal path is rejected with INVALID_PATH.
+            (room / "comms" / "STOP").unlink()
+            # Attempt a parent-directory traversal outside the MAGI_1 room root.
+            bad_req = [
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 33,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "magi_check_claim",
+                            "arguments": {"path": "../etc/passwd"},
+                        },
+                    }
+                )
+            ]
+            # Verify traversal fails closed with isError=True and INVALID_PATH.
+            bad_replies = run_stdio_session(bad_req, root_dir=room)
+            self.assertTrue(bad_replies[0]["result"]["isError"])
+            bad_data = json.loads(bad_replies[0]["result"]["content"][0]["text"])
+            self.assertEqual(bad_data["error"], "INVALID_PATH")
 
     def test_protocol_errors_and_seat_injection_rejection(self) -> None:
         """Reject malformed JSON, unknown methods, unknown tools, and flag-injected seats."""
