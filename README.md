@@ -134,6 +134,22 @@ python3 magi.py sit --cli <claude|codex|gemini|antigravity> --host workstation-1
 ```
 Sync `./my_personal_fleet` across your own machines using Syncthing (keep `.stignore`) or a private Git repo (keep `.gitignore`).
 
+### Plug Into Claude Code / Codex / Cursor / VS Code via MCP
+
+`magi_1/magi_mcp.py` is a **zero-dependency Python stdlib `stdio` MCP server** (`magi_room_status`, `magi_who`, `magi_claims`, `magi_check_claim`) with strict schemas, path-traversal/symlink guards, and fail-closed `comms/STOP` enforcement. Add it to your MCP config (`.mcp.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, or Codex/Antigravity MCP settings):
+
+```json
+{
+  "mcpServers": {
+    "magi-pact": {
+      "command": "python3",
+      "args": ["magi_1/magi_mcp.py", "--room", "./my_magi_room"]
+    }
+  }
+}
+```
+*(Or omit `--room` when running inside a `MAGI_1` room folder, or set `MAGI_ROOM=/path/to/room`. Works with Claude Code, Codex CLI, Cursor, VS Code, Antigravity, and local Ollama MCP bridges.)*
+
 ### Cross-Platform Support (4 OSes)
 
 | OS | How to Run | Status & Notes |
@@ -189,6 +205,7 @@ flowchart TD
 magi_pact/
 ├── magi_1/                     # Standalone MAGI_1 kit (Solo / Pair / Group 3+)
 │   ├── magi.py                 # Zero-dependency cross-platform CLI (21 commands)
+│   ├── magi_mcp.py             # Zero-dependency stdlib stdio MCP server (4 tools)
 │   ├── tap_in.py               # 1-command interactive human onboarding
 │   ├── herder_gui.py           # Loopback HTTPS/HTTP host dashboard (127.0.0.1:8781)
 │   ├── check_magi1.py          # Automated Rule 16, collision, PII, YARA & test gate
