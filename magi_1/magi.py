@@ -1542,8 +1542,19 @@ def cmd_inbox(args: argparse.Namespace) -> int:
         if target in (seat_id, "all") and ev_id not in seen_ids:
             unread.append(ev)
 
-    if not unread:
+    as_json = bool(getattr(args, "json", False))
+    if not unread and not as_json:
         print(f"Inbox for {seat_id}: no new messages.")
+        return 0
+
+    if as_json:
+        print(json.dumps(unread, indent=2, ensure_ascii=False))
+        if unread and args.all and not args.peek:
+            seen_ids.update(str(ev.get("event_id", "")) for ev in unread)
+            atomic_write_json(
+                cursor_path,
+                {"seat_id": seat_id, "updated_at": utc_iso(), "seen_ids": sorted(seen_ids)},
+            )
         return 0
 
     # Step 3: Display each unread message inside per-message untrusted fences.
@@ -1602,6 +1613,9 @@ def cmd_room(args: argparse.Namespace) -> int:
         raise SystemExit("Error: --count/-n must be >= 1.")
     events = collect_room_events()
     recent = events[-args.count :]
+    if getattr(args, "json", False):
+        print(json.dumps(recent, indent=2, ensure_ascii=False))
+        return 0
     if not recent:
         print("Room history is empty.")
         return 0
@@ -2742,10 +2756,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_inbox.add_argument("--seat", default=None, help="Seat ID")
     p_inbox.add_argument("--all", action="store_true", help="Display and acknowledge messages")
     p_inbox.add_argument("--peek", action="store_true", help="Read without acknowledging")
+    p_inbox.add_argument("--json", action="store_true", help="Output JSON")
     p_inbox.set_defaults(func=cmd_inbox)
 
     p_room = sub.add_parser("room", help="Show recent room messages.")
     p_room.add_argument("-n", "--count", type=int, default=20, help="Number of recent messages")
+    p_room.add_argument("--json", action="store_true", help="Output JSON")
     p_room.set_defaults(func=cmd_room)
 
     p_plan = sub.add_parser("plan", help="Create a mandatory Pseudocode-First plan in plans/.")

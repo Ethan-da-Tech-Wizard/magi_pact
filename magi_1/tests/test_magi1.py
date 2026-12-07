@@ -177,6 +177,44 @@ class TestMagi1Engine(unittest.TestCase):
         cursor = json.loads((magi.SEATS_DIR / "bob-1" / "cursor.json").read_text(encoding="utf-8"))
         self.assertEqual(len(cursor["seen_ids"]), 1)
 
+    def test_inbox_and_room_json_output(self) -> None:
+        """Verify inbox --json and room --json emit valid JSON and honor flags."""
+        self.assertEqual(self._run_cli(["sit", "--user", "alice", "--cli", "claude"])[0], 0)
+        self.assertEqual(self._run_cli(["sit", "--user", "bob", "--cli", "codex"])[0], 0)
+
+        # Empty room and inbox produce empty JSON arrays.
+        rc, out = self._run_cli(["inbox", "--seat", "bob-1", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), [])
+        rc, out = self._run_cli(["room", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), [])
+
+        self.assertEqual(self._send_msg("alice-1", "bob-1", "proposal", "J-01", "First.")[0], 0)
+        self.assertEqual(self._send_msg("alice-1", "all", "result", "J-02", "Second.")[0], 0)
+
+        # --peek returns messages without advancing the cursor.
+        _, out = self._run_cli(["inbox", "--seat", "bob-1", "--peek", "--json"])
+        msgs = json.loads(out)
+        self.assertEqual([m["text"] for m in msgs], ["First.", "Second."])
+        self.assertFalse((magi.SEATS_DIR / "bob-1" / "cursor.json").exists())
+
+        # --all returns pure JSON and acknowledges the messages.
+        _, out = self._run_cli(["inbox", "--seat", "bob-1", "--all", "--json"])
+        self.assertEqual(len(json.loads(out)), 2)
+        cursor = json.loads((magi.SEATS_DIR / "bob-1" / "cursor.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(cursor["seen_ids"]), 2)
+        _, out = self._run_cli(["inbox", "--seat", "bob-1", "--all", "--json"])
+        self.assertEqual(json.loads(out), [])
+
+        # room --json respects -n / --count.
+        _, out = self._run_cli(["room", "--json"])
+        self.assertEqual(len(json.loads(out)), 2)
+        _, out = self._run_cli(["room", "-n", "1", "--json"])
+        room = json.loads(out)
+        self.assertEqual(len(room), 1)
+        self.assertEqual(room[0]["text"], "Second.")
+
     def test_multi_human_messaging_peek_room_and_validation(self) -> None:
         """Verify direct/broadcast mail, --peek vs --all, room -n, and validation.
 
