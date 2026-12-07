@@ -23,6 +23,12 @@ Built for **solo developers** running multiple AI CLIs in parallel, **pairs** co
 </p>
 
 <p align="center">
+  <img src="docs/assets/magi_pact_demo.gif" alt="MAGI Pact animated demo — multiple AI coding agents coordinating in one Git repo with seat locks, zero-overwrite candidates, and automated checks" width="840" />
+</p>
+
+<p align="center"><em>Live demo: multiple AI seats joining a MAGI_1 room, claiming files without collisions, and clearing automated quality/security gates.</em></p>
+
+<p align="center">
   <img src="docs/assets/herder-gui-preview.png" alt="MAGI_1 Herder GUI — Live multi-agent coordination dashboard" width="720" />
 </p>
 
