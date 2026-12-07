@@ -60,6 +60,7 @@ Built for **solo developers** running multiple AI CLIs in parallel, **pairs** co
 Worktrees stop agents from stomping on the same working tree, but they don't tell Agent B that Agent A is already burning tokens rewriting `auth.py` on another branch until merge time.
 MAGI Pact adds the **pre-merge coordination layer** across worktrees and branches:
 - **Prevent duplicate token burn:** Agents claim files and post pseudocode plans *before* editing, so two AIs don't solve the same problem twice in parallel worktrees.
+- **Prevent non-file collisions:** `python3 -m pact.resources` coordinates monotonic DB migration / ADR numbers (`next-seq`), auto-allocated loopback ports (`reserve port:auto`), shared schemas/lockfiles, and cross-worktree conflict scans (`check-conflicts`) via `<git-common-dir>/magi_resources.json` — see [`docs/GIT_WORKTREES_WITH_MAGI.md`](docs/GIT_WORKTREES_WITH_MAGI.md#avoiding-non-file-collisions-db-migrations-ports--shared-schemas).
 - **Multi-human & multi-machine rooms:** Worktrees are local to one clone on one machine; MAGI Pact syncs seats, claims, and plans across laptops, teammates, and mixed AI CLIs over standard Git or Syncthing.
 - **Shared quality & safety gates:** Every seat clears the same local `Rule 16`, secret/PII, and test checks before anything lands on `main`.
 
@@ -74,16 +75,33 @@ Native subagents in **VS Code, Claude Code, Cursor, and Codex** are genuinely gr
 
 ---
 
-## Choose Your Edition: `MAGI_1` vs. `MAGI_0`
+## Choose Your Route: `MAGI_0` (Solo) vs. `MAGI_1` (Multiplayer)
+
+**Prerequisites:** Python **3.9+** and **Git** (zero `pip install` packages required). Clone this repository and pick the route that fits how you work:
+
+| Route | Who It's For | Seats | Highlights |
+| :--- | :--- | :--- | :--- |
+| **Route 1: [`magi_0/`](magi_0/README.md)** | **Working with Yourself (Solo / Personal Fleet)** — your own Claude Code, Codex, Gemini, and local models across 1+ devices | 32 fixed (`1–32`) | Zero-friction 1-command `tap_in.py`, Robot `--json` CLI (`who`, `claims`, `inbox`, `room`, `doctor`), read-only `magi_0/mcp_server.py`, local Herder GUI, `check_magi0.py` gate |
+| **Route 2: [`magi_1/`](magi_1/README.md)** | **Working with Others & Yourself (Multiplayer — Connected Edition)** — pairs, teams, hackathons, and multi-human repos | Unlimited (`<handle>-<N>`) | Everything in `magi_0` **plus** cross-human allowlist/block/kick ACL, `plans/` specs, SHA-256 `candidates/` close-work lanes, Git/GitHub PR flow (`branch`, `pr-ready`), YARA threat scan, 7-tool `magi_1/mcp_server.py`, 1-click GitHub template |
 
 [![Use MAGI_1 Template](https://img.shields.io/badge/Use%20this%20template-Create%20a%20MAGI__1%20Room%20in%201%20Click-238636?style=for-the-badge&logo=github)](https://github.com/Ethan-da-Tech-Wizard/magi1-room-template/generate)
 
-**Prerequisites:** Python **3.9+** and **Git** (zero `pip install` packages required). Clone this repository and copy **either** standalone kit:
+```bash
+# Route 1 — Solo (working with yourself):
+cd magi_0 && python3 tap_in.py
 
-| Edition | Best For | Seats | Highlights |
-| --- | --- | --- | --- |
-| **[`magi_1/`](magi_1/README.md)** | Solo, Pair, or Group (3+) collaboration | Unlimited (`<handle>-<N>`) | 1-command `tap_in.py`, HTTPS Herder GUI, `plans/` specs, `candidates/` close-work lane, allowlist/STOP, `check_magi1.py` |
-| **[`magi_0/`](magi_0/README.md)** | Personal multi-device fleet (Syncthing/Git) | 32 fixed (`1–32`) | PII-scrubbed template, per-seat outbox & claims, local Herder GUI, `check_magi0.py` gate |
+# Route 2 — Multiplayer (working with others + yourself):
+cd magi_1 && python3 tap_in.py
+```
+
+### Cutting-Edge Stack Shared by Both Routes (`pact.*`)
+
+Both `magi_0` and `magi_1` share the zero-dependency **`pact` engine** built on 2025–2026 open-source standards ([full architecture guide](docs/FSMCP_AND_SCRIPTING.md)):
+
+- **FSMCP — Progressive-Disclosure MCP (`python3 -m pact.fsmcp`)**: Exposes **4 deterministic tools** (`magi_discover`, `magi_preflight`, `magi_read_uri`, `magi_verify`) + **6 `magi://` MCP Resources** (`server/discover` + `resources/list` + `--export-fs`), cutting upfront MCP schema bloat vs. 40+ tool servers.
+- **Executable DDD + Open-Source Interop (`python3 -m pact.ddd`)**: Machine-readable `magi_contexts.json` with stdlib Python AST boundary checks and automatic interop with MIT open-source tools when installed (**`tach`**, **`dependency-cruiser`**, and **`.beads/issues.jsonl`**).
+- **Scripting / Code Mode SDK (`from pact.sdk import MagiRoom`)**: Batch `preflight()`, `next_seq()`, `reserve()`, `check_ddd()`, and `check_conflicts()` in one concise Python script with `auto_release=True`.
+- **Non-File Resource & Sequence Locks (`python3 -m pact.resources`)**: Atomic `flock` allocation of DB migration/ADR numbers (`next-seq`), live loopback `port:auto` leases, and pre-push cross-worktree conflict scans via `<git-common-dir>/magi_resources.json`.
 
 > **1-Click Standalone Downloads (`v2.2.0` — no Legacy v1 clutter):**
 > - **MAGI_1 (Recommended):** [`magi_1-v2.2.0.zip`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/magi_1-v2.2.0.zip) · [`magi_1-v2.2.0.tar.gz`](https://github.com/Ethan-da-Tech-Wizard/magi_pact/releases/download/v2.2.0/magi_1-v2.2.0.tar.gz)
@@ -128,7 +146,7 @@ python3 herder_gui.py --https --open  # Local HTTPS (TLS 1.2+) Herder GUI on htt
 
 ### Connect Claude Code / Codex / Cursor / VS Code via MCP (`magi_1/mcp_server.py`)
 
-`magi_1/mcp_server.py` is the **canonical zero-dependency Python stdlib `stdio` MCP server** exposing all **6 read-only MAGI_1 tools** (`magi_status`, `magi_who`, `magi_claims`, `magi_check_claim`, `magi_inbox_peek`, `magi_check_static`) with MCP `ToolAnnotations` (`readOnlyHint: true`), strict `additionalProperties: false` schemas, path-traversal/symlink containment, and fail-closed `comms/STOP` enforcement. Add it to your MCP config (`.mcp.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, or Codex/Antigravity MCP settings):
+`magi_1/mcp_server.py` is the **canonical zero-dependency Python stdlib `stdio` MCP server** exposing all **7 read-only MAGI_1 tools** (`magi_status`, `magi_who`, `magi_claims`, `magi_check_claim`, `magi_inbox_peek`, `magi_check_static`, `magi_resources`) with MCP `ToolAnnotations` (`readOnlyHint: true`), strict `additionalProperties: false` schemas, path-traversal/symlink containment, and fail-closed `comms/STOP` enforcement. Add it to your MCP config (`.mcp.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, or Codex/Antigravity MCP settings):
 
 ```json
 {
@@ -205,7 +223,7 @@ flowchart TD
 magi_pact/
 ├── magi_1/                     # Standalone MAGI_1 kit (Solo / Pair / Group 3+)
 │   ├── magi.py                 # Zero-dependency cross-platform CLI (21 commands)
-│   ├── mcp_server.py           # Canonical stdlib stdio MCP server (6 read-only tools)
+│   ├── mcp_server.py           # Canonical stdlib stdio MCP server (7 read-only tools)
 │   ├── magi_mcp.py             # Backwards-compatible 4-tool MCP shim/alias
 │   ├── tap_in.py               # 1-command interactive human onboarding
 │   ├── herder_gui.py           # Loopback HTTPS/HTTP host dashboard (127.0.0.1:8781)

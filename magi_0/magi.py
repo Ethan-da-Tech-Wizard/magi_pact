@@ -4,7 +4,7 @@
 # ==============================================================================
 # PROGRAM:       magi_0/magi.py
 # PROGRAMMER:    Magi Pact Open Contributors
-# LAST MODIFIED: 2026-12-05
+# LAST MODIFIED: 2026-12-07
 # PURPOSE:       PII-scrubbed, zero-dependency, cross-platform CLI for running a
 #                personal multi-device AI fleet (seats 1-32, first-come-first-served,
 #                no orchestrator). Each seat writes strictly to comms/agentN/
@@ -16,6 +16,8 @@
 #                       read-only who, constant-time token compare, and JSON resilience.
 #   2026-12-05  Magi 2  Split exact-root return before startswith() containment guard
 #                       in _require_contained_path and has_symlink_in_chain for CodeQL.
+#   2026-12-07  Magi 2  Added solo-essential commands (claims, unclaim, room, doctor)
+#                       and Robot CLI --json output parity across read commands.
 # ==============================================================================
 
 """MAGI_0: Personal 32-seat multi-device AI fleet CLI (stdlib-only, zero PII).
@@ -865,35 +867,231 @@ def cmd_leave(args: argparse.Namespace) -> int:
     return 0
 
 
+def collect_seats_summary(now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Collect a strictly read-only summary of all occupied seats (1..32).
+
+    Computes staleness dynamically without mutating any seat directory and
+    omits token_sha256 from returned records.
+
+    Args:
+        now: Optional reference UTC datetime for staleness checks.
+
+    Returns:
+        List[Dict[str, Any]]: Sanitized seat records ordered by seat number.
+    """
+    ref_now = now or utc_now()
+    seats: List[Dict[str, Any]] = []
+    for num in SEAT_NUMBERS:
+        p = read_json_safe(seat_dir(num) / "presence.json")
+        if not isinstance(p, dict):
+            continue
+        raw_status = str(p.get("status", "?"))
+        stale = is_seat_stale(p, now=ref_now)
+        display_status = "stale" if stale else raw_status
+        seats.append(
+            {
+                "seat": num,
+                "status": display_status,
+                "raw_status": raw_status,
+                "stale": stale,
+                "cli": sanitize_display_text(str(p.get("cli", "?"))),
+                "host": sanitize_display_text(str(p.get("host", "?"))),
+                "joined_at": sanitize_display_text(str(p.get("joined_at", ""))),
+                "last_seen": sanitize_display_text(str(p.get("last_seen", "?"))),
+            }
+        )
+    return seats
+
+
+def collect_room_messages(
+    limit: int = 20,
+    kind_filter: Optional[str] = None,
+    from_seat_filter: Optional[int] = None,
+) -> List[Dict[str, Any]]:
+    """Collect recent sanitized messages across all seats (strictly read-only).
+
+    Scans comms/agent1..32/outbox.jsonl with symlink and MAX_OUTBOX_BYTES guards,
+    filters by optional kind or sender seat, orders chronologically, and returns
+    at most the most recent ``limit`` records.
+
+    Args:
+        limit: Maximum number of recent messages to return (>= 1).
+        kind_filter: Optional lowercase message kind filter.
+        from_seat_filter: Optional sender seat number filter (1..32).
+
+    Returns:
+        List[Dict[str, Any]]: Chronologically ordered sanitized message dicts.
+    """
+    # Step 1: Normalize optional filters and clamp limit safely.
+    cap = max(1, int(limit))
+    wanted_kind = kind_filter.strip().lower() if kind_filter else None
+    events: List[Dict[str, Any]] = []
+
+    # Step 2: Scan every seat's outbox.jsonl read-only with symlink and size caps.
+    for num in SEAT_NUMBERS:
+        if from_seat_filter is not None and num != from_seat_filter:
+            continue
+        outbox = seat_dir(num) / "outbox.jsonl"
+        if has_symlink_in_chain(outbox, ROOT_DIR) or not outbox.exists():
+            continue
+        try:
+            if outbox.stat().st_size > MAX_OUTBOX_BYTES:
+                continue
+            raw_text = outbox.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in raw_text.splitlines():
+            if not line.strip():
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            ev_kind = str(ev.get("kind", "")).strip().lower()
+            if wanted_kind and ev_kind != wanted_kind:
+                continue
+            events.append(
+                {
+                    "event_id": sanitize_display_text(str(ev.get("event_id", "?"))),
+                    "timestamp": sanitize_display_text(str(ev.get("timestamp", ""))),
+                    "from_seat": ev.get("from_seat", num),
+                    "to": sanitize_display_text(str(ev.get("to", "?"))),
+                    "kind": sanitize_display_text(str(ev.get("kind", "?"))),
+                    "packet": sanitize_display_text(str(ev.get("packet", "?"))),
+                    "text": sanitize_display_text(str(ev.get("text", ""))),
+                }
+            )
+
+    # Step 3: Sort chronologically and return the trailing window of size cap.
+    events.sort(key=lambda e: (str(e.get("timestamp", "")), str(e.get("event_id", ""))))
+    return events[-cap:]
+
+
+def run_doctor() -> Dict[str, Any]:
+    """Run a strictly read-only health audit of the local MAGI_0 room.
+
+    Checks symlink safety, comms/STOP latch, seat presence/staleness, active
+    claims and cross-seat claim collisions, and local session consistency.
+    Never creates or mutates any files on disk.
+
+    Returns:
+        Dict[str, Any]: Structured diagnostic report with boolean ``ok`` status.
+    """
+    now = utc_now()
+    issues: List[str] = []
+
+    # Step 1: Verify symlink safety on root, comms/, .magi_local/, and STOP file.
+    comms_symlink = has_symlink_in_chain(COMMS_DIR, ROOT_DIR)
+    local_symlink = has_symlink_in_chain(LOCAL_DIR, ROOT_DIR)
+    stop_symlink = has_symlink_in_chain(STOP_FILE, ROOT_DIR)
+    if comms_symlink:
+        issues.append("Security error: comms/ path contains a symlink.")
+    if local_symlink:
+        issues.append("Security error: .magi_local/ path contains a symlink.")
+    if stop_symlink:
+        issues.append("Security error: comms/STOP path contains a symlink.")
+
+    comms_exists = (not comms_symlink) and COMMS_DIR.is_dir()
+    local_exists = (not local_symlink) and LOCAL_DIR.is_dir()
+    stop_active = STOP_FILE.exists() or STOP_FILE.is_symlink()
+    if stop_active:
+        issues.append("STOP_ACTIVE: comms/STOP exists; mutating commands are halted.")
+
+    # Step 2: Inspect all 32 seats read-only for status counts and corrupted JSON.
+    seats = collect_seats_summary(now=now) if comms_exists else []
+    active_seats = sum(1 for s in seats if s["status"] == "active")
+    stale_seats = sum(1 for s in seats if s["status"] == "stale")
+    released_seats = sum(1 for s in seats if s["status"] == "released")
+
+    if comms_exists:
+        for num in SEAT_NUMBERS:
+            sdir = seat_dir(num)
+            if has_symlink_in_chain(sdir, ROOT_DIR):
+                issues.append(f"Security error: symlink detected in comms/agent{num}.")
+                continue
+            p_path = sdir / "presence.json"
+            if p_path.exists() and read_json_safe(p_path) is None:
+                issues.append(f"Corrupted or unreadable presence.json for Magi {num}.")
+            c_path = sdir / "claims.json"
+            if c_path.exists() and read_json_safe(c_path) is None:
+                issues.append(f"Corrupted or unreadable claims.json for Magi {num}.")
+
+    # Step 3: Collect active claims and flag any cross-seat overlapping paths.
+    active_claims = collect_active_claims() if comms_exists else []
+    collisions: List[Dict[str, Any]] = []
+    for idx, claim_a in enumerate(active_claims):
+        for claim_b in active_claims[idx + 1 :]:
+            if claim_a["seat"] != claim_b["seat"] and paths_overlap(
+                str(claim_a.get("path", "")), str(claim_b.get("path", ""))
+            ):
+                collisions.append(
+                    {
+                        "seat_a": claim_a["seat"],
+                        "path_a": claim_a["path"],
+                        "seat_b": claim_b["seat"],
+                        "path_b": claim_b["path"],
+                    }
+                )
+                issues.append(
+                    f"Claim collision: Magi {claim_a['seat']} ({claim_a['path']}) "
+                    f"vs Magi {claim_b['seat']} ({claim_b['path']})."
+                )
+
+    # Step 4: Inspect optional local current_seat.json pointer read-only.
+    local_seat: Optional[int] = None
+    if local_exists:
+        pointer = read_json_safe(LOCAL_DIR / "current_seat.json")
+        if isinstance(pointer, dict) and isinstance(pointer.get("seat"), int):
+            local_seat = pointer["seat"]
+            sess = read_json_safe(LOCAL_DIR / f"seat_{local_seat}.session.json")
+            if not isinstance(sess, dict) or not sess.get("token"):
+                issues.append(
+                    f"Local seat pointer references Magi {local_seat}, "
+                    "but its session token file is missing."
+                )
+
+    return {
+        "ok": len(issues) == 0,
+        "checked_at": utc_iso(now),
+        "comms_exists": comms_exists,
+        "local_dir_exists": local_exists,
+        "stop_active": stop_active,
+        "local_seat": local_seat,
+        "active_seats": active_seats,
+        "stale_seats": stale_seats,
+        "released_seats": released_seats,
+        "active_claims": len(active_claims),
+        "claim_collisions": collisions,
+        "issues": issues,
+    }
+
+
 def cmd_who(args: argparse.Namespace) -> int:
     """List all seats across the 32-seat grid (strictly read-only).
 
     Computes staleness dynamically without mutating any seat directory.
 
     Args:
-        args: Parsed CLI arguments.
+        args: Parsed CLI arguments (supports optional --json).
 
     Returns:
         int: 0 on success.
     """
     ensure_layout()
-    now = utc_now()
-    found = False
-    for num in SEAT_NUMBERS:
-        p = read_json_safe(seat_dir(num) / "presence.json")
-        if isinstance(p, dict):
-            found = True
-            raw_status = str(p.get("status", "?"))
-            display_status = "stale" if is_seat_stale(p, now=now) else raw_status
-            cli_val = sanitize_display_text(str(p.get("cli", "?")))
-            host_val = sanitize_display_text(str(p.get("host", "?")))
-            seen_val = sanitize_display_text(str(p.get("last_seen", "?")))
-            print(
-                f"  Magi {num:<2}  {display_status:<10} cli={cli_val:<12} "
-                f"host={host_val:<14} seen={seen_val}"
-            )
-    if not found:
+    seats = collect_seats_summary()
+    if getattr(args, "json", False):
+        print(json.dumps(seats, indent=2, sort_keys=True))
+        return 0
+    if not seats:
         print("No seats occupied yet. Run 'python3 magi.py sit' to take Seat 1.")
+        return 0
+    for s in seats:
+        print(
+            f"  Magi {s['seat']:<2}  {s['status']:<10} cli={s['cli']:<12} "
+            f"host={s['host']:<14} seen={s['last_seen']}"
+        )
     return 0
 
 
@@ -1003,25 +1201,38 @@ def cmd_inbox(args: argparse.Namespace) -> int:
 
     # Step 4: Order unread messages chronologically across peers by ISO-8601 timestamp.
     unread.sort(key=lambda e: str(e.get("timestamp", "")))
-    if not unread:
+
+    # Step 5: Sanitize every unread record and emit JSON or fenced human output.
+    sanitized_unread: List[Dict[str, Any]] = [
+        {
+            "event_id": sanitize_display_text(str(ev.get("event_id", "?"))),
+            "timestamp": sanitize_display_text(str(ev.get("timestamp", "?"))),
+            "from_seat": ev.get("from_seat", "?"),
+            "to": sanitize_display_text(str(ev.get("to", "?"))),
+            "kind": sanitize_display_text(str(ev.get("kind", "?"))),
+            "packet": sanitize_display_text(str(ev.get("packet", "?"))),
+            "text": sanitize_display_text(str(ev.get("text", ""))),
+        }
+        for ev in unread
+    ]
+
+    if getattr(args, "json", False):
+        print(json.dumps(sanitized_unread, indent=2, sort_keys=True))
+    elif not sanitized_unread:
         print(f"Magi {seat_num} inbox: no new messages.")
         return 0
-
-    # Step 5: Display each peer message sanitized and wrapped in explicit untrusted-data fences.
-    for ev in unread:
-        ev_id = sanitize_display_text(str(ev.get("event_id", "?")))
-        ts = sanitize_display_text(str(ev.get("timestamp", "?")))
-        sender = sanitize_display_text(str(ev.get("from_seat", "?")))
-        recipient = sanitize_display_text(str(ev.get("to", "?")))
-        kind = sanitize_display_text(str(ev.get("kind", "?")))
-        packet = sanitize_display_text(str(ev.get("packet", "?")))
-        body = sanitize_display_text(str(ev.get("text", "")))
-        print(f"--- BEGIN UNTRUSTED PEER MESSAGE ({ev_id}) ---")
-        print(f"[{ts}] Magi {sender} -> {recipient} ({kind}) [{packet}]: {body}")
-        print(f"--- END UNTRUSTED PEER MESSAGE ({ev_id}) ---")
+    else:
+        for ev in sanitized_unread:
+            ev_id = ev["event_id"]
+            print(f"--- BEGIN UNTRUSTED PEER MESSAGE ({ev_id}) ---")
+            print(
+                f"[{ev['timestamp']}] Magi {ev['from_seat']} -> {ev['to']} "
+                f"({ev['kind']}) [{ev['packet']}]: {ev['text']}"
+            )
+            print(f"--- END UNTRUSTED PEER MESSAGE ({ev_id}) ---")
 
     # Step 6: Advance cursor.json only when --all is set without --peek (non-destructive preview).
-    if args.all and not args.peek:
+    if unread and args.all and not args.peek:
         seen.update(str(e.get("event_id")) for e in unread)
         atomic_write_json(
             cursor_path,
@@ -1103,6 +1314,177 @@ def cmd_claim(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_claims(args: argparse.Namespace) -> int:
+    """List all active, non-expired file claims across non-stale seats (read-only).
+
+    Args:
+        args: Parsed CLI arguments (supports optional --json).
+
+    Returns:
+        int: 0 on success.
+    """
+    ensure_layout()
+    active = collect_active_claims()
+    active.sort(key=lambda c: (int(c.get("seat", 0)), str(c.get("path", "")).lower()))
+    sanitized = [
+        {
+            "seat": c.get("seat"),
+            "path": sanitize_display_text(str(c.get("path", ""))),
+            "claimed_at": sanitize_display_text(str(c.get("claimed_at", ""))),
+            "expires_at": sanitize_display_text(str(c.get("expires_at", ""))),
+        }
+        for c in active
+    ]
+    if getattr(args, "json", False):
+        print(json.dumps(sanitized, indent=2, sort_keys=True))
+        return 0
+    if not sanitized:
+        print("No active file claims.")
+        return 0
+    for c in sanitized:
+        print(f"  Magi {c['seat']:<2}  {c['path']:<36} expires={c['expires_at']}")
+    return 0
+
+
+def cmd_unclaim(args: argparse.Namespace) -> int:
+    """Release one or more active file claims (or --all) owned by this seat.
+
+    Validates layout, STOP brake, local seat ownership, and path normalization,
+    prunes expired own claims, and refreshes last_seen.
+
+    Args:
+        args: Parsed CLI arguments (paths, all, seat).
+
+    Returns:
+        int: 0 on success.
+
+    Raises:
+        SystemExit: If comms/STOP is active, neither paths nor --all is given,
+            seat ownership fails, or any path fails normalize_rel_path().
+    """
+    # Step 1: Enforce layout, STOP brake, caller ownership, and input presence.
+    ensure_layout()
+    check_stop_brake()
+    if not args.all and not args.paths:
+        raise SystemExit("Error: specify path(s) to unclaim or pass --all.")
+    seat_num, token = resolve_local_seat(args.seat)
+    presence = verify_ownership(seat_num, token)
+
+    # Step 2: Normalize requested release targets (when not releasing all).
+    targets_lower: Set[str] = set()
+    if not args.all:
+        targets_lower = {normalize_rel_path(p).lower() for p in args.paths}
+
+    # Step 3: Filter own claims.json, removing targeted and expired claims.
+    now = utc_now()
+    claims_path = seat_dir(seat_num) / "claims.json"
+    current = read_json_safe(claims_path)
+    raw_items = current.get("claims") if isinstance(current, dict) else []
+    kept: List[Dict[str, Any]] = []
+    removed_count = 0
+    if isinstance(raw_items, list):
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            item_path = item.get("path")
+            if not isinstance(item_path, str) or not item_path.strip():
+                continue
+            exp = parse_iso(str(item.get("expires_at", "")))
+            if not exp or exp <= now:
+                continue
+            if args.all or item_path.lower() in targets_lower:
+                removed_count += 1
+                continue
+            kept.append(item)
+
+    # Step 4: Atomically persist remaining claims and refresh own last_seen.
+    atomic_write_json(claims_path, {"seat": seat_num, "claims": kept})
+    presence["last_seen"] = utc_iso(now)
+    atomic_write_json(seat_dir(seat_num) / "presence.json", presence)
+    print(
+        f"Magi {seat_num} released {removed_count} claim(s) "
+        f"({len(kept)} remaining)."
+    )
+    return 0
+
+
+def cmd_room(args: argparse.Namespace) -> int:
+    """Display recent messages across all seats in chronological order (read-only).
+
+    Args:
+        args: Parsed CLI arguments (limit, kind, seat, json).
+
+    Returns:
+        int: 0 on success.
+
+    Raises:
+        SystemExit: If --limit < 1, --kind is invalid, or --seat is out of 1..32.
+    """
+    ensure_layout()
+    if args.limit < 1:
+        raise SystemExit("Error: --limit must be >= 1.")
+    kind_filter = args.kind.strip().lower() if args.kind else None
+    if kind_filter and kind_filter not in VALID_KINDS:
+        raise SystemExit(f"Error: invalid --kind '{kind_filter}'.")
+    if args.seat is not None and args.seat not in SEAT_NUMBERS:
+        raise SystemExit(f"Error: seat must be between 1 and 32 (got {args.seat}).")
+
+    messages = collect_room_messages(
+        limit=args.limit,
+        kind_filter=kind_filter,
+        from_seat_filter=args.seat,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(messages, indent=2, sort_keys=True))
+        return 0
+    if not messages:
+        print("Room feed: no messages yet.")
+        return 0
+    for ev in messages:
+        ev_id = ev["event_id"]
+        print(f"--- BEGIN UNTRUSTED PEER MESSAGE ({ev_id}) ---")
+        print(
+            f"[{ev['timestamp']}] Magi {ev['from_seat']} -> {ev['to']} "
+            f"({ev['kind']}) [{ev['packet']}]: {ev['text']}"
+        )
+        print(f"--- END UNTRUSTED PEER MESSAGE ({ev_id}) ---")
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace) -> int:
+    """Run a strictly read-only health check of the local MAGI_0 fleet room.
+
+    Args:
+        args: Parsed CLI arguments (supports optional --json).
+
+    Returns:
+        int: 0 if healthy, 1 if any issues or comms/STOP are detected.
+    """
+    report = run_doctor()
+    if getattr(args, "json", False):
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report["ok"] else 1
+
+    status_tag = "OK" if report["ok"] else "ISSUES DETECTED"
+    print(f"MAGI_0 Doctor: {status_tag}")
+    print(
+        f"  STOP latch:    {'ACTIVE' if report['stop_active'] else 'clear'}"
+    )
+    print(
+        f"  Seats:         {report['active_seats']} active, "
+        f"{report['stale_seats']} stale, {report['released_seats']} released"
+    )
+    print(
+        f"  Active claims: {report['active_claims']} "
+        f"(collisions: {len(report['claim_collisions'])})"
+    )
+    if report["issues"]:
+        print("  Issues:")
+        for issue in report["issues"]:
+            print(f"    - {issue}")
+    return 0 if report["ok"] else 1
+
+
 def cmd_reap(args: argparse.Namespace) -> int:
     """Manually run the 2-hour inactivity force-leave sweep for MAGI_0.
 
@@ -1161,7 +1543,11 @@ def cmd_stop(args: argparse.Namespace) -> int:
             STOP_FILE.unlink()
         print("Cleared comms/STOP.")
         return 0
-    atomic_write_text(STOP_FILE, f"STOP activated at {utc_iso()}\n")
+    reason = sanitize_display_text(getattr(args, "reason", "") or "").strip()
+    body = f"STOP activated at {utc_iso()}\n"
+    if reason:
+        body += f"Reason: {reason}\n"
+    atomic_write_text(STOP_FILE, body)
     print("Activated comms/STOP.")
     return 0
 
@@ -1190,6 +1576,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_leave.set_defaults(func=cmd_leave)
 
     p_who = sub.add_parser("who", help="List all seats in the 32-seat grid (read-only).")
+    p_who.add_argument("--json", action="store_true", help="Output JSON")
     p_who.set_defaults(func=cmd_who)
 
     p_send = sub.add_parser("send", help="Send a typed message via your outbox.")
@@ -1204,6 +1591,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inbox.add_argument("--seat", type=int, default=None)
     p_inbox.add_argument("--all", action="store_true")
     p_inbox.add_argument("--peek", action="store_true")
+    p_inbox.add_argument("--json", action="store_true", help="Output JSON")
     p_inbox.set_defaults(func=cmd_inbox)
 
     p_claim = sub.add_parser("claim", help="Claim file(s) before editing.")
@@ -1211,6 +1599,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_claim.add_argument("--ttl", type=int, default=60)
     p_claim.add_argument("--seat", type=int, default=None)
     p_claim.set_defaults(func=cmd_claim)
+
+    p_claims = sub.add_parser("claims", help="List active file claims across seats (read-only).")
+    p_claims.add_argument("--json", action="store_true", help="Output JSON")
+    p_claims.set_defaults(func=cmd_claims)
+
+    p_unclaim = sub.add_parser("unclaim", help="Release file claim(s) held by your seat.")
+    p_unclaim.add_argument("paths", nargs="*")
+    p_unclaim.add_argument("--all", action="store_true", help="Release all claims held by your seat")
+    p_unclaim.add_argument("--seat", type=int, default=None)
+    p_unclaim.set_defaults(func=cmd_unclaim)
+
+    p_room = sub.add_parser("room", help="Show recent messages across all seats (read-only).")
+    p_room.add_argument("--limit", type=int, default=20, help="Maximum messages to show (default: 20)")
+    p_room.add_argument("--kind", default=None, help="Optional packet kind filter")
+    p_room.add_argument("--seat", type=int, default=None, help="Optional sender seat filter (1-32)")
+    p_room.add_argument("--json", action="store_true", help="Output JSON")
+    p_room.set_defaults(func=cmd_room)
+
+    p_doctor = sub.add_parser("doctor", help="Run a read-only self-check of MAGI_0 room health.")
+    p_doctor.add_argument("--json", action="store_true", help="Output JSON")
+    p_doctor.set_defaults(func=cmd_doctor)
 
     p_reap = sub.add_parser("reap", help="Force-release seats inactive for >= 2 hours.")
     p_reap.add_argument("--minutes", type=int, default=None)
@@ -1222,6 +1631,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stop = sub.add_parser("stop", help="Activate or clear comms/STOP.")
     p_stop.add_argument("--clear", action="store_true")
+    p_stop.add_argument("--reason", default="", help="Optional reason recorded in comms/STOP")
     p_stop.set_defaults(func=cmd_stop)
 
     return parser

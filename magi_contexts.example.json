@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "contexts": [
+    {
+      "name": "core",
+      "description": "Shared domain primitives, value objects, and error types with zero outbound domain dependencies.",
+      "paths": [
+        "src/core"
+      ],
+      "public_api": [
+        "src/core/__init__.py",
+        "src/core/public.py"
+      ],
+      "depends_on": [],
+      "invariants": [
+        "Core must remain dependency-free from feature bounded contexts.",
+        "Monetary amounts use integer minor units (cents), never binary floats."
+      ],
+      "resources": [],
+      "ubiquitous_language": {
+        "Money": "Immutable integer amount in minor currency units paired with an ISO-4217 currency code.",
+        "CorrelationId": "Stable trace identifier propagated across domain events and logs."
+      }
+    },
+    {
+      "name": "billing",
+      "description": "Invoicing, ledger entries, and payment settlement lifecycle.",
+      "paths": [
+        "src/billing"
+      ],
+      "public_api": [
+        "src/billing/__init__.py",
+        "src/billing/api.py"
+      ],
+      "depends_on": [
+        "core"
+      ],
+      "invariants": [
+        "Posted ledger entries are append-only and never mutated in place.",
+        "All billing schema changes require a monotonic migration sequence allocation."
+      ],
+      "resources": [
+        "db:billing_test",
+        "schema:billing_migrations"
+      ],
+      "ubiquitous_language": {
+        "Invoice": "Immutable payment request generated from an approved order.",
+        "LedgerEntry": "Append-only double-entry accounting record."
+      }
+    },
+    {
+      "name": "orders",
+      "description": "Order intake, fulfillment state machine, and customer checkout orchestration.",
+      "paths": [
+        "src/orders"
+      ],
+      "public_api": [
+        "src/orders/__init__.py",
+        "src/orders/api.py"
+      ],
+      "depends_on": [
+        "core",
+        "billing"
+      ],
+      "invariants": [
+        "Orders may only transition to PAID after billing confirms settlement via billing.api.",
+        "Order placement must be idempotent per client idempotency key."
+      ],
+      "resources": [
+        "db:orders_test"
+      ],
+      "ubiquitous_language": {
+        "Order": "Customer purchase aggregate tracking line items and fulfillment status.",
+        "IdempotencyKey": "Caller-supplied token preventing duplicate order creation on retries."
+      }
+    }
+  ]
+}

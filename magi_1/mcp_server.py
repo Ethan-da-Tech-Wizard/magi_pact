@@ -6,10 +6,11 @@
 # PROGRAMMER:    Magi Pact Open Contributors
 # LAST MODIFIED: 2026-12-07
 # PURPOSE:       Canonical zero-dependency Python 3.9+ stdlib JSON-RPC 2.0 MCP
-#                stdio server exposing all 6 read-only MAGI_1 coordination tools
+#                stdio server exposing all 7 read-only MAGI_1 coordination tools
 #                (magi_status, magi_who, magi_claims, magi_check_claim,
-#                magi_inbox_peek, magi_check_static) with MCP ToolAnnotations,
-#                strict root/path containment, and fail-closed comms/STOP guard.
+#                magi_inbox_peek, magi_check_static, magi_resources) with MCP
+#                ToolAnnotations, strict root/path containment, and fail-closed
+#                comms/STOP guard.
 #
 # CHANGE HISTORY:
 #   2026-12-06  Magi 6  Initial zero-dependency MCP stdio server with 5
@@ -18,6 +19,9 @@
 #   2026-12-07  Magi 2  Unified canonical 6-tool server adding magi_check_claim,
 #                       pure-Python room readers, symlink/traversal guards,
 #                       --room/MAGI_ROOM support, and fail-closed comms/STOP.
+#   2026-12-07  Magi    Added 7th strictly read-only tool magi_resources for
+#                       logical resource leases, sequence watermarks, and
+#                       optional cross-worktree conflict detection.
 # ==============================================================================
 
 """Canonical zero-dependency JSON-RPC 2.0 MCP stdio server for MAGI_1 rooms.
@@ -89,6 +93,32 @@ WINDOWS_DRIVE_RE: re.Pattern[str] = re.compile(r"^[A-Za-z]:")
 
 # Strict seat identifier pattern preventing CLI flag injection or traversal.
 SEAT_ID_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+# Safe git ref pattern preventing CLI flag injection in read-only git checks.
+GIT_REF_RE: re.Pattern[str] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/@~^-]{0,127}$")
+
+# Shared lockfile and schema basenames checked during optional conflict scans.
+SHARED_LOCKFILES: Set[str] = {
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "poetry.lock",
+    "uv.lock",
+    "pipfile.lock",
+    "cargo.lock",
+    "go.sum",
+    "gemfile.lock",
+    "composer.lock",
+}
+SHARED_SCHEMA_FILES: Set[str] = {
+    "schema.prisma",
+    "schema.sql",
+    "schema.graphql",
+    "structure.sql",
+    "alembic.ini",
+}
 
 # Bounded subprocess timeout (seconds) to prevent hung MCP tool calls.
 DEFAULT_TOOL_TIMEOUT_SECONDS: int = 30
@@ -514,6 +544,334 @@ def collect_active_claims(room_root: Path) -> List[Dict[str, Any]]:
     return active_claims
 
 
+def _run_git_readonly(
+    args: List[str], cwd: Path, timeout_seconds: int
+) -> Tuple[int, str, str]:
+    """Execute a strictly read-only git subcommand without shell execution.
+
+    Args:
+        args: Explicit git argument list.
+        cwd: Working directory inside the validated room root.
+        timeout_seconds: Bounded execution timeout in seconds.
+
+    Returns:
+        Tuple[int, str, str]: (returncode, stdout, stderr).
+    """
+    # Run git with shell=False and explicit argument list to block command injection.
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_seconds,
+            check=False,
+        )
+        return proc.returncode, proc.stdout, proc.stderr
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, "", str(exc)
+
+
+def _read_resource_state_readonly(
+    room_root: Path, timeout_seconds: int
+) -> Tuple[Optional[Path], Dict[str, Any]]:
+    """Read active resource leases and sequence watermarks without mutating disk.
+
+    Searches contained room paths (``board/resources.json``, ``comms/resources.json``)
+    first, then falls back to ``<git-common-dir>/magi_resources.json`` if the room
+    resides inside a git repository. Never creates files or follows symlinks.
+
+    Args:
+        room_root: Canonical MAGI_1 room root directory.
+        timeout_seconds: Bounded subprocess timeout for git common-dir lookup.
+
+    Returns:
+        Tuple[Optional[Path], Dict[str, Any]]: (state_path, parsed_state_dict).
+    """
+    # Step 1: Prefer room-contained resource files checked via symlink-safe reader.
+    # Checking board/ and comms/ inside room_root keeps standalone MAGI_1 rooms self-contained.
+    for rel_candidate in (Path("board") / "resources.json", Path("comms") / "resources.json"):
+        candidate = room_root / rel_candidate
+        loaded = read_json_safe(candidate, room_root)
+        if isinstance(loaded, dict):
+            return candidate, loaded
+
+    # Step 2: Fallback to shared <git-common-dir>/magi_resources.json (read-only).
+    # All local git worktrees share a single common git directory on disk.
+    rc, out, _ = _run_git_readonly(
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        cwd=room_root,
+        timeout_seconds=timeout_seconds,
+    )
+    # Fallback for older Git builds that do not support --path-format=absolute.
+    if rc != 0 or not out.strip():
+        rc, out, _ = _run_git_readonly(
+            ["rev-parse", "--git-common-dir"],
+            cwd=room_root,
+            timeout_seconds=timeout_seconds,
+        )
+    if rc == 0 and out.strip():
+        # Resolve relative git-common-dir paths against room_root safely.
+        common_dir = Path(out.strip())
+        if not common_dir.is_absolute():
+            common_dir = (room_root / common_dir).resolve()
+        else:
+            common_dir = common_dir.resolve()
+        # Reject symlinked common dir or resource file and cap read size.
+        state_file = common_dir / "magi_resources.json"
+        if not common_dir.is_symlink() and not state_file.is_symlink() and state_file.is_file():
+            try:
+                # Enforce the 2 MiB OOM guard before reading the JSON payload.
+                if state_file.stat().st_size <= MAX_READ_BYTES:
+                    loaded = json.loads(state_file.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        return state_file, loaded
+            except (OSError, json.JSONDecodeError):
+                # Corrupt or unreadable state degrades safely to empty defaults.
+                pass
+        return state_file, {"schema": 1, "leases": {}, "sequences": {}}
+
+    # Return an empty structure when no resource state file exists yet.
+    return None, {"schema": 1, "leases": {}, "sequences": {}}
+
+
+def _validate_safe_rel_subdir(raw_dir: Any, field_name: str) -> str:
+    """Validate an optional repo-relative directory name for conflict checks.
+
+    Args:
+        raw_dir: Caller-supplied directory string.
+        field_name: Parameter name used in validation errors.
+
+    Returns:
+        str: Clean POSIX-style relative directory path.
+
+    Raises:
+        ValueError: If the directory is absolute, contains traversal, or is invalid.
+    """
+    # Reject non-strings and null bytes before path normalization.
+    if not isinstance(raw_dir, str) or "\x00" in raw_dir:
+        raise ValueError(f"Invalid {field_name}: must be a string without null bytes.")
+    cleaned = raw_dir.replace("\\", "/").strip().strip("/")
+    if not cleaned or cleaned.startswith("/") or cleaned.startswith("-") or WINDOWS_DRIVE_RE.match(cleaned):
+        raise ValueError(f"Invalid {field_name}: must be a safe relative directory path.")
+    parts = Path(cleaned).parts
+    if not parts or ".." in parts:
+        raise ValueError(f"Invalid {field_name}: parent traversal ('..') is forbidden.")
+    return "/".join(parts)
+
+
+def _check_worktree_conflicts_readonly(
+    room_root: Path,
+    active_leases: Dict[str, Any],
+    base: str,
+    migration_dir: Optional[str],
+    adr_dir: Optional[str],
+    timeout_seconds: int,
+) -> Dict[str, Any]:
+    """Run a read-only cross-worktree conflict scan bounded to room_root's git repo.
+
+    Args:
+        room_root: Canonical MAGI_1 room root directory.
+        active_leases: Currently active (non-expired) logical resource leases.
+        base: Validated base git ref (e.g., ``origin/main``).
+        migration_dir: Optional relative migrations directory to check.
+        adr_dir: Optional relative ADR directory to check.
+        timeout_seconds: Subprocess timeout in seconds.
+
+    Returns:
+        Dict[str, Any]: Structured ``{ok, base, conflicts, checked_worktrees}`` result.
+    """
+    # List git worktrees using machine-readable porcelain format.
+    rc, wt_out, wt_err = _run_git_readonly(
+        ["worktree", "list", "--porcelain"], cwd=room_root, timeout_seconds=timeout_seconds
+    )
+    if rc != 0:
+        return {
+            "ok": False,
+            "base": base,
+            "error": f"Unable to inspect git worktrees: {wt_err.strip()}",
+            "conflicts": [],
+            "checked_worktrees": [],
+        }
+
+    # Resolve fallback base ref if default origin/main is absent locally.
+    effective_base = base
+    rc_base, _, _ = _run_git_readonly(
+        ["rev-parse", "--verify", "--quiet", effective_base],
+        cwd=room_root,
+        timeout_seconds=timeout_seconds,
+    )
+    if rc_base != 0 and base == "origin/main":
+        for fallback in ("main", "master"):
+            rc_fb, _, _ = _run_git_readonly(
+                ["rev-parse", "--verify", "--quiet", fallback],
+                cwd=room_root,
+                timeout_seconds=timeout_seconds,
+            )
+            if rc_fb == 0:
+                effective_base = fallback
+                break
+
+    # Parse porcelain worktree records into (path, branch) dicts.
+    # Each worktree stanza is separated by a blank line in git porcelain output.
+    worktrees: List[Dict[str, str]] = []
+    current: Dict[str, str] = {}
+    for raw_line in wt_out.splitlines():
+        line = raw_line.strip()
+        if not line:
+            if current.get("path"):
+                worktrees.append(current)
+            current = {}
+            continue
+        # Extract worktree filesystem path, checked-out branch, or detached state.
+        if line.startswith("worktree "):
+            current["path"] = line[len("worktree "):].strip()
+        elif line.startswith("branch "):
+            bref = line[len("branch "):].strip()
+            current["branch"] = bref[len("refs/heads/"):] if bref.startswith("refs/heads/") else bref
+        elif line == "detached":
+            current["branch"] = "DETACHED"
+    # Flush the final stanza if the output did not end with a blank line.
+    if current.get("path"):
+        worktrees.append(current)
+
+    # Accumulators for cross-worktree numeric prefix and shared-file checks.
+    mig_prefixes: Dict[int, List[Dict[str, str]]] = {}
+    adr_prefixes: Dict[int, List[Dict[str, str]]] = {}
+    conflicts: List[Dict[str, Any]] = []
+    checked_worktrees: List[Dict[str, Any]] = []
+
+    # Inspect committed and uncommitted file changes in each live worktree.
+    for wt in worktrees:
+        wt_path = Path(wt["path"])
+        branch = wt.get("branch", "HEAD")
+        # Skip pruned or missing worktree directories gracefully.
+        if not wt_path.exists() or not wt_path.is_dir():
+            continue
+
+        added: Set[str] = set()
+        modified: Set[str] = set()
+        # Collect committed branch additions and modifications vs effective_base.
+        rc_d, diff_out, _ = _run_git_readonly(
+            ["diff", "--name-status", f"{effective_base}...HEAD"],
+            cwd=wt_path,
+            timeout_seconds=timeout_seconds,
+        )
+        if rc_d == 0:
+            for dline in diff_out.splitlines():
+                parts = dline.split("\t")
+                if len(parts) >= 2:
+                    st_code = parts[0].strip()
+                    rel = parts[-1].replace("\\", "/").strip()
+                    if st_code.startswith("A"):
+                        added.add(rel)
+                    elif st_code.startswith(("M", "R", "T")):
+                        modified.add(rel)
+
+        # Also inspect uncommitted staged, unstaged, and untracked files.
+        rc_s, st_out, _ = _run_git_readonly(
+            ["status", "--porcelain", "--untracked-files=all"],
+            cwd=wt_path,
+            timeout_seconds=timeout_seconds,
+        )
+        if rc_s == 0:
+            for sline in st_out.splitlines():
+                if len(sline) < 4:
+                    continue
+                code = sline[:2]
+                rel = sline[3:].strip()
+                # Normalize renamed paths ("old -> new") to their target path.
+                if " -> " in rel:
+                    rel = rel.split(" -> ", 1)[1].strip()
+                rel = rel.strip('"').replace("\\", "/")
+                if code == "??" or "A" in code:
+                    added.add(rel)
+                elif "M" in code or "R" in code:
+                    modified.add(rel)
+
+        # Record summary metadata for each inspected worktree.
+        checked_worktrees.append(
+            {
+                "path": str(wt_path),
+                "branch": branch,
+                "added_count": len(added),
+                "modified_count": len(modified),
+            }
+        )
+
+        # Collect numeric prefixes for added migration and ADR files.
+        for dir_filter, bucket in ((migration_dir, mig_prefixes), (adr_dir, adr_prefixes)):
+            if not dir_filter:
+                continue
+            prefix_slash = dir_filter + "/"
+            for rel_file in sorted(added):
+                if rel_file.startswith(prefix_slash):
+                    fname = Path(rel_file).name
+                    # Match plain numeric prefixes (0001_) or Flyway-style (V0001__).
+                    m = re.match(r"^(?:[Vv])?(\d+)", fname)
+                    if m:
+                        bucket.setdefault(int(m.group(1)), []).append(
+                            {
+                                "worktree": str(wt_path),
+                                "branch": branch,
+                                "file": rel_file,
+                                "prefix": m.group(1),
+                            }
+                        )
+
+        # Flag unreserved edits to shared lockfiles or schema files.
+        for rel_file in sorted(added | modified):
+            bname = Path(rel_file).name.lower()
+            res_kind = (
+                "lockfile"
+                if bname in SHARED_LOCKFILES
+                else ("schema" if bname in SHARED_SCHEMA_FILES else None)
+            )
+            if res_kind:
+                # Accept either basename or repo-relative path leases.
+                key_base = f"{res_kind}:{Path(rel_file).name}"
+                key_full = f"{res_kind}:{rel_file}"
+                if key_base not in active_leases and key_full not in active_leases:
+                    conflicts.append(
+                        {
+                            "kind": "unreserved_shared_file",
+                            "resource_type": res_kind,
+                            "file": rel_file,
+                            "worktree": str(wt_path),
+                            "branch": branch,
+                            "suggested_resource": key_base,
+                        }
+                    )
+
+    # Emit duplicate prefix conflicts for migrations and ADRs.
+    # Collisions occur when >=2 worktrees or distinct files claim the same number.
+    for kind_name, dir_label, bucket in (
+        ("duplicate_migration_prefix", migration_dir, mig_prefixes),
+        ("duplicate_adr_prefix", adr_dir, adr_prefixes),
+    ):
+        for num, entries in sorted(bucket.items()):
+            if len({e["worktree"] for e in entries}) >= 2 or len({(e["worktree"], e["file"]) for e in entries}) >= 2:
+                conflicts.append(
+                    {
+                        "kind": kind_name,
+                        "number": num,
+                        "prefix": entries[0]["prefix"],
+                        "directory": dir_label,
+                        "entries": entries,
+                    }
+                )
+
+    # Return structured read-only conflict check report.
+    return {
+        "ok": len(conflicts) == 0,
+        "base": effective_base,
+        "conflicts": conflicts,
+        "checked_worktrees": checked_worktrees,
+    }
+
+
 # ------------------------------------------------------------------------------
 # Contained Subprocess Execution Helpers
 # ------------------------------------------------------------------------------
@@ -643,7 +1001,7 @@ def _stop_refusal_payload() -> Dict[str, Any]:
 
 
 def build_tool_specs() -> List[Dict[str, Any]]:
-    """Return the MCP tools/list specification for all 6 safe MAGI_1 tools.
+    """Return the MCP tools/list specification for all 7 safe MAGI_1 tools.
 
     Returns:
         List[Dict[str, Any]]: List of MCP Tool definitions with schemas and annotations.
@@ -733,6 +1091,41 @@ def build_tool_specs() -> List[Dict[str, Any]]:
                 "additionalProperties": False,
             },
             "annotations": _readonly_annotations("MAGI Static Gate"),
+        },
+        {
+            "name": "magi_resources",
+            "description": (
+                "Read active logical resource leases (ports, DBs, schemas, lockfiles) "
+                "and monotonic sequence watermarks (migrations, ADRs), with optional "
+                "read-only cross-worktree conflict detection."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "check_conflicts": {
+                        "type": "boolean",
+                        "description": (
+                            "Optional. When true, also run a read-only cross-worktree "
+                            "conflict scan for duplicate migration/ADR prefixes and "
+                            "unreserved shared lockfile/schema edits."
+                        ),
+                    },
+                    "base": {
+                        "type": "string",
+                        "description": "Optional git base ref for conflict scan (default: 'origin/main').",
+                    },
+                    "migration_dir": {
+                        "type": "string",
+                        "description": "Optional repo-relative migrations directory to scan.",
+                    },
+                    "adr_dir": {
+                        "type": "string",
+                        "description": "Optional repo-relative ADR directory to scan.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+            "annotations": _readonly_annotations("MAGI Resources & Sequences"),
         },
     ]
 
@@ -895,6 +1288,108 @@ class MagiMcpServer:
             payload["stderr"] = stderr
         return payload, rc != 0
 
+    def _tool_magi_resources(
+        self, arguments: Dict[str, Any]
+    ) -> Tuple[Dict[str, Any], bool]:
+        """Read active resource leases, sequence watermarks, and optional conflicts."""
+        # Step 1: Reject any unexpected argument keys (strict schema enforcement).
+        allowed_keys = {"check_conflicts", "base", "migration_dir", "adr_dir"}
+        unknown_keys = set(arguments.keys()) - allowed_keys
+        if unknown_keys:
+            return {"ok": False, "error": f"Unexpected arguments: {sorted(unknown_keys)}"}, True
+
+        # Step 2: Validate optional conflict-check parameters before any I/O.
+        check_conflicts = arguments.get("check_conflicts", False)
+        if not isinstance(check_conflicts, bool):
+            return {"ok": False, "error": "check_conflicts must be a boolean."}, True
+
+        raw_base = arguments.get("base", "origin/main")
+        if (
+            not isinstance(raw_base, str)
+            or not raw_base
+            or raw_base.startswith("-")
+            or ".." in raw_base
+            or "\x00" in raw_base
+            or not GIT_REF_RE.match(raw_base)
+        ):
+            return {"ok": False, "error": f"Invalid git base ref: {raw_base!r}"}, True
+
+        try:
+            mig_dir = (
+                _validate_safe_rel_subdir(arguments["migration_dir"], "migration_dir")
+                if arguments.get("migration_dir") is not None
+                else None
+            )
+            adr_dir = (
+                _validate_safe_rel_subdir(arguments["adr_dir"], "adr_dir")
+                if arguments.get("adr_dir") is not None
+                else None
+            )
+        except ValueError as exc:
+            return {"ok": False, "error": "INVALID_PATH", "message": str(exc)}, True
+
+        # Step 3: Read resource state strictly read-only and filter expired leases.
+        # No lockfile or state file is created or modified during MCP reads.
+        state_path, raw_state = _read_resource_state_readonly(
+            self.root_dir, self.timeout_seconds
+        )
+        now_epoch = utc_now().timestamp()
+        active_leases: Dict[str, Any] = {}
+        raw_leases = raw_state.get("leases")
+        if isinstance(raw_leases, dict):
+            # Include only non-expired leases with a computed expires_in countdown.
+            for key, rec in sorted(raw_leases.items()):
+                if not isinstance(rec, dict):
+                    continue
+                try:
+                    exp = float(rec.get("expires_epoch", 0))
+                except (TypeError, ValueError):
+                    continue
+                if exp > now_epoch:
+                    entry = dict(rec)
+                    entry["expires_in"] = max(0, int(exp - now_epoch))
+                    active_leases[key] = entry
+
+        # Summarize sequence watermarks (next counter, width, prefix, last allocated).
+        sequences_out: Dict[str, Any] = {}
+        raw_sequences = raw_state.get("sequences")
+        if isinstance(raw_sequences, dict):
+            for ns, seq_rec in sorted(raw_sequences.items()):
+                if not isinstance(seq_rec, dict):
+                    continue
+                sequences_out[ns] = {
+                    "next": int(seq_rec.get("next", 1)),
+                    "width": int(seq_rec.get("width", 4)),
+                    "prefix": str(seq_rec.get("prefix", "")),
+                    "last_allocated": seq_rec.get("last_allocated"),
+                }
+
+        # Assemble the canonical read-only response payload.
+        payload: Dict[str, Any] = {
+            "ok": True,
+            "state_path": str(state_path) if state_path is not None else None,
+            "leases": active_leases,
+            "sequences": sequences_out,
+            "active_lease_count": len(active_leases),
+            "sequence_count": len(sequences_out),
+        }
+
+        # Step 4: Optionally attach read-only cross-worktree conflict report.
+        if check_conflicts:
+            conflict_report = _check_worktree_conflicts_readonly(
+                room_root=self.root_dir,
+                active_leases=active_leases,
+                base=raw_base,
+                migration_dir=mig_dir,
+                adr_dir=adr_dir,
+                timeout_seconds=self.timeout_seconds,
+            )
+            payload["conflict_check"] = conflict_report
+            if not conflict_report.get("ok", False):
+                payload["ok"] = False
+
+        return payload, False
+
     def _tool_magi_status(self, arguments: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
         """Collect a consolidated read-only status snapshot of the MAGI_1 room."""
         if arguments:
@@ -976,6 +1471,7 @@ class MagiMcpServer:
             "magi_check_claim": self._tool_magi_check_claim,
             "magi_inbox_peek": self._tool_magi_inbox_peek,
             "magi_check_static": self._tool_magi_check_static,
+            "magi_resources": self._tool_magi_resources,
         }
         handler = handlers[name]
 
