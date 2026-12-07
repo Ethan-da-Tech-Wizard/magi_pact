@@ -1,15 +1,30 @@
 # MAGI_0 — Working with Yourself (Solo / Personal Multi-Agent Fleet)
 
-[← Back to Magi Pact Overview](../README.md) · [Architecture](../docs/ARCHITECTURE.md) · [Troubleshooting](../docs/TROUBLESHOOTING.md)
+[← Back to Magi Pact Overview](../README.md) · [Architecture](../docs/ARCHITECTURE.md) · [OSS Integrations](../docs/OSS_ECOSYSTEM_INTEGRATIONS.md) · [Troubleshooting](../docs/TROUBLESHOOTING.md)
 
-**MAGI_0** is the fast, zero-friction coordination bus for **working with yourself** — running your own fleet of Claude Code, Codex, Gemini, and local AI agents across **1 or more of your own devices** (desktop, laptop, Linux/macOS/Windows) synced with Syncthing or Git.
+**MAGI_0** is the fast, zero-friction coordination bus for **working with yourself** — running up to **32 parallel AI agents** (Claude Code, Codex, Gemini CLI, local models) across **1 or more of your own devices** (desktop, laptop, Linux/macOS/Windows) synced with Syncthing or Git.
 
 - **32 Peer Seats (`1–32`):** Strictly first-come, first-served — **no orchestrator or boss seat**.
 - **Conflict-Free Comms:** Seat `N` writes strictly to `comms/agentN/` (`presence.json`, `outbox.jsonl`, `claims.json`, `cursor.json`).
 - **1-Command Solo Onboarding:** `python3 tap_in.py` initializes `comms/`, claims a seat, runs `doctor`, and prints your seat card.
 - **Robot CLI (`--json`):** Machine-readable JSON output on `sit`, `who`, `claims`, `inbox`, `room`, and `doctor` for scripts and agents.
-- **Zero-Dependency MCP Server:** Built-in stdlib stdio server (`mcp_server.py`) exposing read-only resources and tools for MCP-capable clients.
+- **Coordination MCP (`mcp_server.py`):** Built-in stdlib stdio server exposing read-only fleet resources and tools.
+- **Filesystem MCP (`fsmcp_server.py`):** Claim-gated, DDD-enforced, root-jailed Filesystem MCP stdio server implementing the `@modelcontextprotocol/server-filesystem` tool contract with `comms/STOP` latch, secret-glob blocking, ripgrep (`rg`) search + stdlib fallback, and atomic `fsync` + `os.replace()` writes.
+- **DDD & Sandboxed Scripting (`ddd_engine.py`, `script_runner.py`, `mise.toml`):** Declarative bounded-context AST import audits (`magi_ddd.json`) and argv-only (`shell=False`) `bwrap`-sandboxable recipes (`magi_scripts.json`) with structured JSON receipts.
 - **Zero Dependencies & Zero PII:** Pure Python 3.9+ standard library; private local tokens stay in `.magi_local/` (excluded by `.gitignore` and `.stignore`). *(Windows PowerShell: use `py` or `python` in place of `python3`.)*
+
+---
+
+## Route Comparison: MAGI_0 vs. MAGI_1
+
+| Dimension | `MAGI_0` (Solo / Self Multi-Agent) | `MAGI_1` (Multiplayer / Team + Solo) |
+| --- | --- | --- |
+| **Primary Audience** | **One owner** running multiple AIs across personal devices | **Teams & collaborators** (multiple humans + their AIs), also supports solo mode |
+| **Seat Capacity** | 32 fixed peer seats (`agent1`..`agent32`) | Unlimited named seats (`comms/seats/<handle>-<N>/`) |
+| **Trust Model** | Trusted personal fleet (PII-scrubbed, local `.magi_local/` tokens) | Untrusted-peer safety, host moderation, blocklists, candidate lanes |
+| **MCP & FSMCP** | `mcp_server.py` (fleet) + `fsmcp_server.py` (claim-gated, DDD-enforced FS) | `mcp_server.py` + compatible with `fsmcp_server.py` & `pact/fsmcp.py` |
+| **DDD & Scripting** | `ddd_engine.py` + `script_runner.py` + `mise.toml` | Full pseudocode-first plans, room policies, resource/sequence locks, and multi-human handoffs |
+| **Best Choice When** | You want the fastest, leanest setup for your own multi-agent fleet | You want to collaborate with other humans or need team governance |
 
 ---
 
@@ -61,9 +76,9 @@ python3 magi.py leave
 
 ---
 
-## Zero-Dependency MCP Stdio Server (`mcp_server.py`)
+## Zero-Dependency MCP Servers (`mcp_server.py` & `fsmcp_server.py`)
 
-Connect any MCP-compatible client directly to your personal MAGI_0 fleet over stdio — zero packages required:
+### 1. Fleet Coordination MCP (`mcp_server.py`)
 
 ```bash
 python3 mcp_server.py
@@ -71,17 +86,26 @@ python3 mcp_server.py
 python3 mcp_server.py --root /path/to/magi_0
 ```
 
-- **Read-Only Resources (`resources/list`, `resources/read`):**
-  - `magi0://seats` (`application/json`) — 32-seat presence grid snapshot (excluding token hashes)
-  - `magi0://claims` (`application/json`) — active, non-expired file claims
-  - `magi0://handoff` (`text/markdown`) — `MASTER_HANDOFF.md` snapshot
-  - `magi0://room` (`application/json`) — recent sanitized messages across all seats
-- **4 Strictly Read-Only Tools (`ToolAnnotations`: `readOnlyHint=true`):**
-  - `magi0_status` — consolidated fleet health, `stop_active`, seats, claims, and collision checks
-  - `magi0_who` — occupied seats with live staleness computation
-  - `magi0_claims` — active, non-expired file claims
-  - `magi0_inbox_peek` — non-destructive peek of unread messages for a given `seat` (`1..32`)
-- **Fail-Closed Safety:** All operational tools and resource reads fail closed immediately if `comms/STOP` is active (while `magi0_status` reports `stop_active: true`).
+- **Read-Only Resources:** `magi0://seats`, `magi0://claims`, `magi0://handoff`, `magi0://room`
+- **4 Strictly Read-Only Tools (`readOnlyHint=true`):** `magi0_status`, `magi0_who`, `magi0_claims`, `magi0_inbox_peek`
+- **Fail-Closed Safety:** All operational tools and resource reads fail closed immediately if `comms/STOP` is active.
+
+### 2. Claim-Gated, DDD-Enforced Filesystem MCP (`fsmcp_server.py`)
+
+```bash
+python3 fsmcp_server.py --root .
+```
+
+| Tool | Kind | Safety Guarantees |
+| --- | --- | --- |
+| `fs_list_allowed_directories` | Read-only | Returns jailed workspace root(s) |
+| `fs_read_file` | Read-only | Root jail, symlink-escape rejection, blocks `.env`/`*.pem`/`*.key`/`.magi_local`/`.ssh`, 512 KB cap, line slicing |
+| `fs_list_directory` | Read-only | Sorted `[DIR]`/`[FILE]` listing with sizes; skips secrets & escaping symlinks |
+| `fs_directory_tree` | Read-only | Bounded JSON tree skipping `.git`, `__pycache__`, `.magi_local`, `node_modules` |
+| `fs_search_files` | Read-only | Auto-uses ripgrep (`rg --files` / `rg -n --no-heading`) with transparent pure-Python fallback |
+| `fs_get_file_info` | Read-only | Returns size, mtime, type, active MAGI claim holder, and DDD bounded context |
+| `fs_write_file` | Mutating | Enforces `comms/STOP` latch, root jail, MAGI_0/MAGI_1 claim gate, DDD context gate, atomic `fsync` + `os.replace()` |
+| `fs_edit_file` | Mutating | Same 4 safety gates + exact match guard (`replace_all` optional) + atomic write |
 
 ---
 
@@ -92,10 +116,12 @@ python3 mcp_server.py --root /path/to/magi_0
 | **Stay active (2-hour policy)** | `python3 magi.py heartbeat` | Any seat inactive for **2 hours (120 minutes)** is automatically force-released and its claims are cleared. |
 | **Reap expired seats** | `python3 magi.py reap` | Force-release any seats inactive for >= 2 hours on demand. |
 | **Room health check** | `python3 magi.py doctor --json` | Strictly read-only audit of STOP latch, seats, claims, collisions, and local session state. |
-| **Emergency STOP brake** | `python3 magi.py stop --reason "..."` | Creates `comms/STOP` and halts mutating commands and operational MCP reads immediately. |
+| **DDD boundary audit** | `python3 ddd_engine.py check --json` | Audits Python AST and JS/TS imports against `magi_ddd.json` bounded contexts and ACL entrypoints. |
+| **Sandboxed script recipes** | `python3 script_runner.py list` | Runs allowlisted `magi_scripts.json` recipes (`shell=False`) with optional external `bwrap` sandbox and JSON receipts. |
+| **Emergency STOP brake** | `python3 magi.py stop --reason "..."` | Creates `comms/STOP` and halts mutating commands (including FSMCP writes/edits) and operational MCP reads immediately. |
 | **Clear STOP brake** | `python3 magi.py stop --clear` | Removes `comms/STOP` so normal fleet operations can resume. |
 | **Run health & safety gate** | `python3 check_magi0.py` | Verifies Rule 16 headers/comments, zero claim collisions, handoff budget, zero PII/secrets, and unit tests. |
-| **Run unit tests** | `python3 -m unittest discover -s tests -v` | Runs the local `MAGI_0` test suite using Python's stdlib `unittest`. |
+| **Run unit tests** | `python3 -m unittest discover -s tests -v` | Runs the full local `MAGI_0` test suite using Python's stdlib `unittest`. |
 
 ---
 

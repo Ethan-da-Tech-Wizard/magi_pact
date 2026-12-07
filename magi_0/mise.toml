@@ -1,0 +1,38 @@
+# ==============================================================================
+# MAGI_0 — Optional Open-Source Task Runner Manifest (jdx/mise, MIT)
+# ==============================================================================
+# Use with `mise run <task>` (https://github.com/jdx/mise, MIT) or run the
+# underlying pure-Python stdlib commands directly with zero extra installs.
+# ==============================================================================
+
+[tasks.sit]
+description = "Take the lowest open MAGI_0 seat (1-32)"
+run = "python3 magi.py sit"
+
+[tasks.who]
+description = "Show all active MAGI_0 seats across your devices"
+run = "python3 magi.py who"
+
+[tasks.check]
+description = "Run full MAGI_0 fail-closed gate (Rule 16, PII, collisions, unit tests)"
+run = "python3 check_magi0.py"
+
+[tasks.ddd-check]
+description = "Audit Domain-Driven Design bounded-context imports and ACL boundaries"
+run = "python3 ddd_engine.py check"
+
+[tasks.fsmcp]
+description = "Launch the claim-gated, DDD-enforced Filesystem MCP stdio server"
+run = "python3 fsmcp_server.py"
+
+[tasks.scripts-list]
+description = "List allowlisted deterministic recipes in magi_scripts.json"
+run = "python3 script_runner.py list"
+
+[tasks.oss-tools]
+description = "Detect installed open-source accelerators (rg, bwrap, uv, tach, ast-grep, wt, mise)"
+run = "python3 script_runner.py tools"
+
+[tasks.herder]
+description = "Launch the loopback-only MAGI_0 Herder GUI (127.0.0.1:8780)"
+run = "python3 herder_gui.py"
