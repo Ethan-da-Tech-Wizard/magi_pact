@@ -101,11 +101,85 @@ def _write_if_allowed(path: Path, content: str, force: bool) -> str:
     return "written"
 
 
+# Forced-perfection Git pre-push hook script (blocks broken pushes before they ever hit GitHub CI).
+PRE_PUSH_HOOK_TEMPLATE = """#!/usr/bin/env bash
+# MAGI Pact Forced-Perfection Pre-Push Hook (installed by scripts/magi_setup.py --install-hooks)
+# Blocks broken pushes locally instead of hoping GitHub Actions passes.
+set -euo pipefail
+
+# 1. Block unresolved Git merge conflict markers in tracked files.
+if git grep -nE '^(<<<<<<<|=======|>>>>>>>)' -- . ':!*.md' >/dev/null 2>&1; then
+  echo "[MAGI pre-push] BLOCKED: unresolved merge conflict markers detected." >&2
+  exit 1
+fi
+
+# 2. Enforce DDD Bounded Context boundaries via pact/oss_toolchain.py (if present).
+if [ -f "pact/oss_toolchain.py" ]; then
+  echo "[MAGI pre-push] Running DDD Bounded Context check..."
+  python3 pact/oss_toolchain.py ddd-check --repo .
+fi
+
+# 3. Run repository unit tests before allowing push.
+if [ -d "tests" ]; then
+  echo "[MAGI pre-push] Running unit tests..."
+  python3 -B -m unittest discover -s tests -p 'test_*.py' -q
+fi
+
+echo "[MAGI pre-push] All local perfection gates PASSED."
+"""
+
+
+def install_pre_push_hook(target_dir: Path, force: bool = False) -> str:
+    """
+    Install an executable forced-perfection `.git/hooks/pre-push` hook in target_dir.
+
+    Supports both standard repositories (`.git` directory) and linked git worktrees
+    (`.git` file pointing to `gitdir: ...`) by resolving the real hooks path safely.
+
+    Args:
+        target_dir: Target git repository or worktree directory.
+        force: When True, overwrite an existing pre-push hook; otherwise preserve it.
+
+    Returns:
+        str: 'installed', 'skipped_existing', or 'no_git_repo'.
+    """
+    git_entry = target_dir / ".git"
+    if not git_entry.exists():
+        return "no_git_repo"
+    # Resolve the real hooks directory (works for both normal repos and sibling worktrees).
+    if git_entry.is_dir():
+        hooks_dir = git_entry / "hooks"
+    else:
+        raw = git_entry.read_text(encoding="utf-8", errors="ignore").strip()
+        if not raw.startswith("gitdir:"):
+            return "no_git_repo"
+        gitdir = Path(raw[len("gitdir:") :].strip())
+        if not gitdir.is_absolute():
+            gitdir = (target_dir / gitdir).resolve()
+        # For worktrees, commondir points to the shared .git/hooks directory.
+        commondir_file = gitdir / "commondir"
+        if commondir_file.is_file():
+            common = (gitdir / commondir_file.read_text(encoding="utf-8").strip()).resolve()
+            hooks_dir = common / "hooks"
+        else:
+            hooks_dir = gitdir / "hooks"
+
+    hooks_dir.mkdir(parents=True, exist_ok=True)
+    hook_path = hooks_dir / "pre-push"
+    if hook_path.exists() and not force:
+        return "skipped_existing"
+    hook_path.write_text(PRE_PUSH_HOOK_TEMPLATE, encoding="utf-8")
+    # Ensure the hook is executable by the owner so Git invokes it automatically.
+    hook_path.chmod(0o755)
+    return "installed"
+
+
 def bootstrap_route(
     route: str,
     target_dir: Path,
     force: bool = False,
     include_official_fsmcp: bool = True,
+    install_hooks: bool = False,
 ) -> Dict[str, Any]:
     """
     Bootstrap a target directory with route-specific MCP, DDD, and scripting configurations.
@@ -155,6 +229,7 @@ def bootstrap_route(
         ),
     }
 
+    hook_status = install_pre_push_hook(target_dir, force=force) if install_hooks else "not_requested"
     toolchain = oss_toolchain.detect_toolchain()
     return {
         "ok": True,
@@ -162,6 +237,7 @@ def bootstrap_route(
         "title": ROUTE_PROFILES[route]["title"],
         "target_dir": str(target_dir),
         "files": files_status,
+        "pre_push_hook": hook_status,
         "toolchain_counts": toolchain["counts"],
         "quickstart": ROUTE_PROFILES[route]["quickstart"],
     }
@@ -200,6 +276,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Omit @modelcontextprotocol/server-filesystem from generated .mcp.json.",
     )
+    parser.add_argument(
+        "--install-hooks",
+        action="store_true",
+        help="Install forced-perfection .git/hooks/pre-push gate (conflict markers + DDD + tests).",
+    )
     parser.add_argument("--json", action="store_true", help="Emit JSON output.")
     return parser
 
@@ -221,6 +302,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             target_dir=args.target,
             force=args.force,
             include_official_fsmcp=not args.no_official_fsmcp,
+            install_hooks=args.install_hooks,
         )
     except Exception as exc:
         err = {"ok": False, "error": str(exc)}

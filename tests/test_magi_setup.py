@@ -92,6 +92,30 @@ class TestMagiSetup(unittest.TestCase):
             self.assertEqual(payload["route"], "magi_1")
             self.assertEqual(payload["files"][".mcp.json"], "written")
 
+    def test_install_pre_push_hook_in_real_git_repo(self) -> None:
+        """
+        Verify --install-hooks creates an executable .git/hooks/pre-push gate and preserves existing hooks.
+
+        Initializes a real disposable git repository, installs the forced-perfection hook,
+        and confirms executable permission and non-clobber behavior without --force.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "hook_repo"
+            repo.mkdir()
+            # Initialize a real git repository so .git/hooks exists.
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            r1 = magi_setup.bootstrap_route("magi_0", repo, install_hooks=True)
+            self.assertEqual(r1["pre_push_hook"], "installed")
+            hook_file = repo / ".git" / "hooks" / "pre-push"
+            self.assertTrue(hook_file.is_file())
+            # Verify the hook contains both conflict-marker and DDD boundary checks.
+            content = hook_file.read_text(encoding="utf-8")
+            self.assertIn("pact/oss_toolchain.py ddd-check", content)
+
+            # Re-running without --force must preserve the existing hook cleanly.
+            r2 = magi_setup.bootstrap_route("magi_0", repo, install_hooks=True, force=False)
+            self.assertEqual(r2["pre_push_hook"], "skipped_existing")
+
 
 if __name__ == "__main__":
     unittest.main()

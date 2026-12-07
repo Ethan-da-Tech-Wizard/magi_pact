@@ -488,6 +488,17 @@ def build_bwrap_argv(
         elif p.is_dir():
             argv.extend(["--ro-bind", sys_path, sys_path])
 
+    # Mount non-/usr Python runtimes (e.g. GitHub Actions /opt/hostedtoolcache, uv, pyenv) read-only
+    # so `sys.executable` inside bwrap never fails to load libpython*.so on CI runners.
+    seen_prefixes = set()
+    for py_prefix in (sys.prefix, getattr(sys, "base_prefix", sys.prefix)):
+        resolved_prefix = str(Path(py_prefix).resolve())
+        if resolved_prefix.startswith("/usr") or resolved_prefix in seen_prefixes:
+            continue
+        if Path(resolved_prefix).is_dir():
+            seen_prefixes.add(resolved_prefix)
+            argv.extend(["--ro-bind", resolved_prefix, resolved_prefix])
+
     if not allow_net:
         argv.append("--unshare-net")
 
