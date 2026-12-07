@@ -126,6 +126,12 @@ python3 herder_gui.py --https --open  # Local HTTPS (TLS 1.2+) Herder GUI on htt
 ```
 *(Omit `--https` to serve plain loopback HTTP on `http://127.0.0.1:8781/`. All POST actions require a per-session 256-bit `X-Herder-Token` and loopback `Origin` validation.)*
 
+### Connect Claude Code / Cursor / Codex via MCP (`magi_1/mcp_server.py`)
+```json
+{"mcpServers": {"magi-pact": {"command": "python3", "args": ["-B", "magi_1/mcp_server.py"]}}}
+```
+*Zero-dependency JSON-RPC 2.0 stdio MCP server exposing 5 read-only tools (`magi_who`, `magi_claims`, `magi_inbox_peek`, `magi_check_static`, `magi_status`) with `readOnlyHint: true` and strict root containment.*
+
 ### Start a Personal `MAGI_0` Multi-Device Fleet
 ```bash
 git clone https://github.com/Ethan-da-Tech-Wizard/magi_pact.git
