@@ -2679,6 +2679,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         for _, p in seats
         if p.get("status") == "active" and not is_seat_stale(p, idle_limit)
     )
+    if getattr(args, "json", False):
+        report = {
+            "healthy": not issues,
+            "active_seats": active_seats,
+            "active_claims": len(active),
+            "stop_active": STOP_FILE.exists(),
+            "issues": issues,
+        }
+        print(json.dumps(report, indent=2))
+        return 1 if issues else 0
     print(f"MAGI_1 Doctor: {active_seats} active seat(s), {len(active)} active claim(s).")
     if issues:
         for item in issues:
@@ -2833,6 +2843,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_hb.set_defaults(func=cmd_heartbeat)
 
     p_doc = sub.add_parser("doctor", help="Check room health and detect claim collisions.")
+    p_doc.add_argument("--json", action="store_true", help="Output health check report as JSON")
     p_doc.set_defaults(func=cmd_doctor)
 
     return parser

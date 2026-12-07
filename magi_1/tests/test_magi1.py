@@ -414,6 +414,33 @@ class TestMagi1Engine(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self._run_cli(["candidate", "close-edit", "workspace/does_not_exist.py", "--seat", "bob-1"])
 
+    def test_doctor_json_reports_healthy_room(self) -> None:
+        """Verify doctor --json reports a healthy room with exit code 0."""
+        self._run_cli(["sit", "--user", "alice", "--cli", "claude"])
+        rc, out = self._run_cli(["doctor", "--json"])
+        self.assertEqual(rc, 0)
+        report = json.loads(out)
+        self.assertIs(report["healthy"], True)
+        self.assertEqual(report["active_seats"], 1)
+        self.assertEqual(report["active_claims"], 0)
+        self.assertIs(report["stop_active"], False)
+        self.assertEqual(report["issues"], [])
+
+    def test_doctor_json_reports_active_stop(self) -> None:
+        """Verify doctor --json flags an active STOP with exit code 1."""
+        self._run_cli(["sit", "--user", "alice", "--cli", "claude"])
+        self.assertEqual(self._run_cli(["stop", "--reason", "Doctor json check"])[0], 0)
+        rc, out = self._run_cli(["doctor", "--json"])
+        self.assertEqual(rc, 1)
+        report = json.loads(out)
+        self.assertIs(report["healthy"], False)
+        self.assertIs(report["stop_active"], True)
+        self.assertTrue(report["issues"])
+        # The plain-text output is unchanged and still warns about STOP.
+        rc_text, out_text = self._run_cli(["doctor"])
+        self.assertEqual(rc_text, 1)
+        self.assertIn("[WARN] comms/STOP is currently ACTIVE.", out_text)
+
     def test_read_only_staleness_vs_explicit_reap(self) -> None:
         """Verify read-only commands never mutate stale seats and reap obeys STOP.
 
