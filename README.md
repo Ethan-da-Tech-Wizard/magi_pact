@@ -133,6 +133,7 @@ Sync `./my_personal_fleet` across your own machines using Syncthing (keep `.stig
 - **Git & GitHub Workflow Guide (Solo / Pair / Group 1:1 Mapping):** [`docs/GIT_AND_GITHUB_WORKFLOW.md`](docs/GIT_AND_GITHUB_WORKFLOW.md)
 - **5 Pillars of the MAGI Pact:** [`magi_1/docs/MAGI_PACT.md`](magi_1/docs/MAGI_PACT.md)
 - **Universal Magi Bible (`Rule 16` & Workflow):** [`magi_1/docs/MAGI_BIBLE.md`](magi_1/docs/MAGI_BIBLE.md)
+- **DDD-to-`MAGI_1` Engineering Guide:** [`docs/DDD_MULTI_AGENT_WORKFLOWS.md`](docs/DDD_MULTI_AGENT_WORKFLOWS.md)
 - **Contributing & Security Policy:** [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`SECURITY.md`](SECURITY.md)
 
 ---
