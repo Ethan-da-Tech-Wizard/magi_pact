@@ -5,7 +5,7 @@ from setuptools import setup, find_packages
 
 setup(
     name="magi-pact",
-    version="1.0.0",
+    version="2.1.0",
     description="MAGI Pact: multi-human and multi-AI agent coordination (MAGI_1 unlimited & MAGI_0 32-seat) plus legacy serverless pact CLI",
     author="Magi Mesh Developers",
     url="https://github.com/Ethan-da-Tech-Wizard/magi_pact",
