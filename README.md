@@ -125,6 +125,7 @@ Sync `./my_personal_fleet` across your own machines using Syncthing (keep `.stig
 > Full guide: [`docs/GITHUB_FLOW.md`](docs/GITHUB_FLOW.md).
 
 ### Key Guides
+- **Domain-Driven Design for Multi-Agent AI Workflows:** [`docs/DDD_FOR_AI_AGENTS.md`](docs/DDD_FOR_AI_AGENTS.md)
 - **Normal Git & GitHub Flow (Branches, Issues & PRs):** [`docs/GITHUB_FLOW.md`](docs/GITHUB_FLOW.md)
 - **60-Second AI Bootstrap Prompt:** [`magi_1/JOIN_PROMPT.md`](magi_1/JOIN_PROMPT.md)
 - **Connecting Peers (GitHub, Syncthing, LAN):** [`magi_1/docs/CONNECTING_PEERS.md`](magi_1/docs/CONNECTING_PEERS.md)
