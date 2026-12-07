@@ -138,6 +138,9 @@ In DDD, an **Anti-Corruption Layer (ACL)** translates and sanitizes inputs cross
 4. **Room Access & Circuit Breakers:**
    - `comms/ALLOWLIST.txt` (invite-only mode), `comms/BLOCKED.txt` (local peer mute/block), and `comms/STOP` (room-wide emergency halt) isolate misbehaving seats immediately.
    - `herder_gui.py` enforces loopback-only binding (`127.0.0.1`), optional TLS 1.2+ (`--https`), `Host`/`Origin` checks, and a per-session 256-bit `X-Herder-Token` CSRF header.
+5. **Companion Standalone ACL Guardrails (TWU Stack):**
+   - **[`relayscrub`](https://github.com/Ethan-da-Tech-Wizard/relayscrub):** Offline outbound secret/PII scrubber and inbound LLM content fencer for traffic crossing between local workspaces and external model APIs.
+   - **[`agent-guardrails`](https://github.com/Ethan-da-Tech-Wizard/agent-guardrails):** Persistent stop latch (survives autonomous retry loops), path-scoped write guards, and pre-flight secret scanning enforced deterministically outside the model prompt.
 
 ---
 
@@ -230,6 +233,23 @@ python3 check_magi1.py
 python3 magi.py send --to all --kind result --packet billing-tax --text "Tax calculator ready for review"
 python3 magi.py pr-ready billing-tax --issue 18 --out /tmp/pr.md
 ```
+
+---
+
+## 8. Where DDD Helps vs. Over-Engineering
+
+DDD earned a mixed reputation when teams adopted heavy **tactical** ceremony (abstract repository factories, multi-layer DTO mappers, Event Sourcing databases) before they had an actual domain-boundary problem. Multi-agent AI workflows follow the same tradeoff.
+
+### Where DDD Clearly Helps
+- **2+ concurrent AI agents or 2+ humans in one repository:** Single-writer Bounded Contexts (`comms/seats/`), exclusive claims, and `candidates/` eliminate file overwrites and merge-conflict churn immediately.
+- **Mixed model fleets (Claude, Codex, Gemini, Cursor, local GGUF):** A lightweight Ubiquitous Language (`plans/<chunk>.md`) stops models from inventing incompatible types and interfaces.
+- **Untrusted peers or autonomous retry loops:** An explicit Anti-Corruption Layer (`sanitize_display_text()`, `--skip-tests`, `comms/STOP`, `relayscrub`, `agent-guardrails`) is mandatory because system prompts are not security boundaries.
+- **Offline, cellular, or P2P collaboration:** Embracing Vaughn Vernon's Eventual Consistency rule—append-only `outbox.jsonl` Domain Events plus `BASE_SHA256.json` drift snapshots—works reliably where centralized lock servers fail.
+
+### Where DDD Becomes Over-Engineering
+- **One human + one AI on a small script (<500 lines):** Formal plans, seat claims, and candidate lanes add ceremony without preventing any real collision. Plain Git branches are enough.
+- **Tactical DDD boilerplate inside simple application code:** Keep the *coordination layer* strategic (Bounded Contexts, Ubiquitous Language, ACL), and keep the *application code* as simple as the problem allows. Do not force agents to generate `AbstractAggregateRootFactory` or CQRS projections for a straightforward CLI or CRUD app.
+- **Equating Bounded Contexts with microservices:** A Bounded Context is a logical ownership and vocabulary boundary, not a mandate to deploy separate containers or network services per agent. In `MAGI_1`, a Bounded Context is a plain directory and a Git branch.
 
 ---
 
