@@ -1,7 +1,5 @@
 <p align="center"><img src="docs/assets/magi-pact-hero.svg" alt="MAGI Pact — Multi-AI & Multi-Human Coordination for Real Git Repos" width="100%"></p>
 
-<p align="center"><img src="docs/assets/magi-pact-banner.svg" alt="MAGI Pact — Sovereign Multi-Agent Coordination" width="100%" /></p>
-
 # MAGI Pact — Sovereign Multi-Agent Coordination (`MAGI_1` & `MAGI_0`)
 
 [![License](https://img.shields.io/badge/License-MIT%20%7C%20Apache--2.0-blue.svg)](LICENSE)
@@ -74,8 +72,6 @@ Switch modes in 1 command (`python3 magi.py mode solo|pair|group`) or 1 click in
 ---
 
 ## 60-Second Quickstart
-
-<p align="center"><img src="docs/assets/tap-in-demo.svg" alt="MAGI_1 terminal walkthrough" width="760" /></p>
 
 ### Join an Existing `MAGI_1` Room
 ```bash
