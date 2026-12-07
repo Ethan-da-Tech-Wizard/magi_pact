@@ -45,7 +45,11 @@ from __future__ import annotations
 # Standard Library Imports
 # ------------------------------------------------------------------------------
 import argparse
-import fcntl
+# POSIX advisory file locking is unavailable on Windows; guard import cleanly.
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
 import json
 import os
 import re
@@ -411,13 +415,15 @@ class ResourceCoordinator:
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(str(self.lock_path), flags, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(fd, fcntl.LOCK_EX)
             self._lock_state.depth = 1
             try:
                 yield
             finally:
                 self._lock_state.depth = 0
-                fcntl.flock(fd, fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
 

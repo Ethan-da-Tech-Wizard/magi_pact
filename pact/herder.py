@@ -62,9 +62,11 @@ engines (like Syncthing, shared NFS volumes, or Git worktrees):
 # ------------------------------------------------------------------------------
 # Standard Library Imports
 # ------------------------------------------------------------------------------
-# fcntl is POSIX-only, so the herder (and anything importing it) does not run
-# on Windows.
-import fcntl          # POSIX file-locking primitives (LOCK_EX, LOCK_UN) for atomic appends
+# POSIX advisory file locking is unavailable on Windows; guard import cleanly.
+try:
+    import fcntl          # POSIX file-locking primitives (LOCK_EX, LOCK_UN) for atomic appends
+except ImportError:       # pragma: no cover - Windows fallback
+    fcntl = None          # type: ignore[assignment]
 import json           # Parsing and serializing structured JSON data
 import os             # Low-level operating system interfaces
 from threading import local as _ThreadStorage  # Per-thread reentrancy depth for the state lock
@@ -207,13 +209,15 @@ class PactHerder:
             return
         self.board_dir.mkdir(parents=True, exist_ok=True)
         with open(self.lock_file, "a") as lock_f:
-            fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
+            if fcntl is not None:
+                fcntl.flock(lock_f.fileno(), fcntl.LOCK_EX)
             self._lock_state.depth = 1
             try:
                 yield
             finally:
                 self._lock_state.depth = 0
-                fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(lock_f.fileno(), fcntl.LOCK_UN)
 
     def initialize_workspace(
         self,
@@ -629,12 +633,14 @@ class PactHerder:
         with self.messages_file.open("a", encoding="utf-8") as f:
             try:
                 # Lock exclusively to serialize concurrent appends across local processes
-                fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+                if fcntl is not None:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX)
                 f.write(line)
                 f.flush()
             finally:
                 # Always unlock to prevent deadlocks
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                if fcntl is not None:
+                    fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
         # Step 3: Route to recipient mailbox if this is a directed point-to-point message
         # Direct messages are duplicated into the recipient's inbox (the board log
