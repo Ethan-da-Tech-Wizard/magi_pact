@@ -56,6 +56,15 @@ MAGI Pact adds the **pre-merge coordination layer** across worktrees and branche
 - **Multi-human & multi-machine rooms:** Worktrees are local to one clone on one machine; MAGI Pact syncs seats, claims, and plans across laptops, teammates, and mixed AI CLIs over standard Git or Syncthing.
 - **Shared quality & safety gates:** Every seat clears the same local `Rule 16`, secret/PII, and test checks before anything lands on `main`.
 
+### Why not just use native IDE / CLI subagents?
+
+Native subagents in **VS Code, Claude Code, Cursor, and Codex** are genuinely great—and if you're working solo inside one vendor's tool on one machine, you should use them. **MAGI Pact complements native subagents rather than reinventing them**, bridging three gaps they don't cover:
+
+- **Single-vendor, single-machine? Stick with native subagents:** Built-in subagents are faster to spin up and tighter-integrated when one developer stays inside one IDE or CLI session.
+- **Mixed vendors + local models:** Run Claude Code, Codex, Gemini CLI, Cursor, and local Ollama models side by side in the same repo using one neutral, vendor-agnostic coordination protocol.
+- **Multi-human & multi-machine:** Native subagents live inside a single local session; MAGI Pact coordinates pairs, teams, or your own multi-device fleet syncing over standard Git or Syncthing.
+- **Deterministic filesystem seatbelts:** Per-seat single-writer directories, explicit file claims, and SHA-256 `candidates/` lanes enforce non-collision in the filesystem—so safety holds even when a model drifts or ignores prompt instructions.
+
 ---
 
 ## Choose Your Edition: `MAGI_1` vs. `MAGI_0`
