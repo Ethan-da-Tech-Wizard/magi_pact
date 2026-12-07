@@ -466,13 +466,30 @@ def build_bwrap_command(
         "/tmp",
     ]
 
-    # If the target executable lives outside standard system roots, bind its dir read-only.
+    # If the target executable or active Python runtime lives outside standard
+    # system roots (e.g., GitHub Actions /opt/hostedtoolcache, uv, mise, venv),
+    # bind its prefix directory read-only so shared libraries (libpython) resolve.
+    standard_prefixes = ("/usr", "/bin", "/lib", "/lib64", "/etc", root_str)
+    extra_ro_dirs: List[str] = []
     exe_path = shutil.which(cmd[0]) if cmd else None
     if exe_path:
-        exe_dir = str(Path(exe_path).resolve().parent)
-        standard_prefixes = ("/usr", "/bin", "/lib", "/lib64", "/etc", root_str)
-        if not any(exe_dir == p or exe_dir.startswith(p + "/") for p in standard_prefixes):
-            wrapped.extend(["--ro-bind-try", exe_dir, exe_dir])
+        resolved_exe = Path(exe_path).resolve()
+        exe_parent = resolved_exe.parent
+        # When an executable sits in a .../bin directory, bind its prefix root.
+        prefix_dir = exe_parent.parent if exe_parent.name == "bin" else exe_parent
+        extra_ro_dirs.append(str(prefix_dir))
+    for runtime_prefix in (sys.base_prefix, sys.prefix):
+        if runtime_prefix:
+            extra_ro_dirs.append(str(Path(runtime_prefix).resolve()))
+
+    seen_ro: set[str] = set()
+    for candidate in extra_ro_dirs:
+        if candidate in seen_ro or candidate == "/":
+            continue
+        if any(candidate == p or candidate.startswith(p + "/") for p in standard_prefixes):
+            continue
+        seen_ro.add(candidate)
+        wrapped.extend(["--ro-bind-try", candidate, candidate])
 
     # Bind repository root at its canonical path and chdir into it before exec.
     wrapped.extend(
