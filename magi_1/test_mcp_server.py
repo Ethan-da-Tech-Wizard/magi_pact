@@ -252,13 +252,14 @@ class TestMagiMcpServerStdio(unittest.TestCase):
             self.assertIn("annotations", res)
             self.assertEqual(res["annotations"].get("audience"), ["assistant"])
 
-    def test_tools_call_original_six_safe_tools_over_stdio(self) -> None:
-        """Invoke the original 6 read-only tools and verify content + structuredContent.
+    def test_tools_call_all_seven_core_safe_tools_over_stdio(self) -> None:
+        """Invoke all 7 core read-only tools and verify content + structuredContent.
 
         Ensures backwards compatibility for magi_who, magi_claims,
-        magi_inbox_peek, magi_check_static, magi_status, and magi_check_claim.
+        magi_inbox_peek, magi_check_static, magi_status, magi_check_claim,
+        and magi_resources (leases + sequences + per-seat resources).
         """
-        # Queue all 6 original read-only tools in one stdio session.
+        # Queue all 7 core read-only tools in one stdio session.
         reqs = [
             _tool_req(10, "magi_who"),
             _tool_req(11, "magi_claims"),
@@ -266,9 +267,10 @@ class TestMagiMcpServerStdio(unittest.TestCase):
             _tool_req(13, "magi_check_static"),
             _tool_req(14, "magi_status"),
             _tool_req(15, "magi_check_claim", {"path": "workspace/example.py"}),
+            _tool_req(16, "magi_resources"),
         ]
         replies = run_stdio_session(reqs)
-        self.assertEqual(len(replies), 6)
+        self.assertEqual(len(replies), 7)
         by_id = {reply["id"]: reply["result"] for reply in replies}
 
         # Every tool call must provide both text content and structuredContent dict.
@@ -305,6 +307,17 @@ class TestMagiMcpServerStdio(unittest.TestCase):
         self.assertFalse(by_id[15]["isError"])
         self.assertTrue(by_id[15]["structuredContent"]["ok"])
         self.assertEqual(by_id[15]["structuredContent"]["status"], "free")
+
+        # Verify magi_resources returns active leases, sequence watermarks, and per-seat resources.
+        res_data = by_id[16]["structuredContent"]
+        self.assertFalse(by_id[16]["isError"])
+        self.assertTrue(res_data["ok"])
+        # Confirm top-level resource and sequence containers are returned.
+        self.assertIn("leases", res_data)
+        self.assertIn("sequences", res_data)
+        self.assertIn("active_lease_count", res_data)
+        self.assertIn("sequence_count", res_data)
+        self.assertIn("resources", res_data)
 
     def test_new_five_tools_and_resources_read_in_isolated_room(self) -> None:
         """Verify resources/read and all 5 new tools in an isolated temporary room.

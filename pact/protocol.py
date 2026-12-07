@@ -87,6 +87,11 @@ KIND_PATCH_PROPOSAL: str = "PATCH_PROPOSAL"  # Cross-node git patch or artifact 
 KIND_CLAIM_LOCK: str = "CLAIM_LOCK"          # Request exclusive advisory lease on a shared file/path
 KIND_RELEASE_LOCK: str = "RELEASE_LOCK"      # Relinquish an advisory lock after file mutation is done
 
+# Resource & Sequence Coordination events:
+KIND_RESOURCE_LEASE: str = "RESOURCE_LEASE"      # Acquire/refresh a typed logical lease (port, db, schema, etc.)
+KIND_RESOURCE_RELEASE: str = "RESOURCE_RELEASE"  # Release one or all typed logical leases
+KIND_SEQUENCE_ALLOC: str = "SEQUENCE_ALLOC"      # Allocate a monotonic sequence ID (migration, ADR, etc.)
+
 # Set of all valid event kinds used for O(1) membership validation in envelopes
 VALID_KINDS: set = {
     KIND_SEAT_CLAIM,
@@ -99,6 +104,9 @@ VALID_KINDS: set = {
     KIND_PATCH_PROPOSAL,
     KIND_CLAIM_LOCK,
     KIND_RELEASE_LOCK,
+    KIND_RESOURCE_LEASE,
+    KIND_RESOURCE_RELEASE,
+    KIND_SEQUENCE_ALLOC,
 }
 
 

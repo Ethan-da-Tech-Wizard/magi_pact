@@ -86,7 +86,7 @@ Full collaboration kit for **solo power users, pairs, and teams (3+ humans)** wi
 Worktrees isolate **files on disk**, NOT shared logical resources outside files or cross-branch work that Git can't see until merge time (like two parallel agents both creating `0042_migration.sql`, binding localhost port `5432`, or rewriting `auth.py` simultaneously).
 MAGI Pact adds the **pre-merge coordination layer** across worktrees and branches:
 - **Prevent duplicate token burn:** Agents claim files and post pseudocode plans *before* editing, so two AIs don't solve the same problem twice in parallel worktrees.
-- **Coordinate shared non-file resources & monotonic IDs:** Reserve localhost ports, test DBs, or staging environments—and atomically allocate zero-collision migration/schema numbers across parallel worktrees:
+- **Coordinate shared non-file resources & monotonic IDs:** Reserve localhost ports, test DBs, or staging environments—and atomically allocate zero-collision migration/schema numbers across parallel worktrees (via `magi.py` or `python3 -m pact.resources` — see [`docs/GIT_WORKTREES_WITH_MAGI.md`](docs/GIT_WORKTREES_WITH_MAGI.md#avoiding-non-file-collisions-db-migrations-ports--shared-schemas)):
   ```bash
   # Atomically allocate the next migration number (0001, 0002, ...) and reserve it
   python3 magi.py seq next migrations --width 4 --reserve --reason "add users table"
@@ -127,9 +127,21 @@ python3 magi.py unreserve port:5432 db:test_users
 
 ---
 
+## Cutting-Edge Stack Shared by Both Routes (`pact.*`)
+
+Both `magi_0` and `magi_1` also share the zero-dependency **`pact` engine** built on 2025–2026 open-source standards ([full architecture guide](docs/FSMCP_AND_SCRIPTING.md)):
+
+- **1-Command Tap-In for Either Route:** `cd magi_0 && python3 tap_in.py` (Solo) or `cd magi_1 && python3 tap_in.py` (Team + Solo).
+- **FSMCP — Progressive-Disclosure MCP (`python3 -m pact.fsmcp`):** Exposes **4 deterministic tools** (`magi_discover`, `magi_preflight`, `magi_read_uri`, `magi_verify`) + **6 `magi://` MCP Resources** (`server/discover` + `resources/list` + `--export-fs`), cutting upfront MCP schema bloat vs. 40+ tool servers.
+- **Executable DDD + Open-Source Interop (`python3 -m pact.ddd`):** Machine-readable `magi_contexts.json` with stdlib Python AST boundary checks and automatic interop with MIT open-source tools when installed (**`tach`**, **`dependency-cruiser`**, and **`.beads/issues.jsonl`**).
+- **Scripting / Code Mode SDK (`from pact.sdk import MagiRoom`):** Batch `preflight()`, `next_seq()`, `reserve()`, `check_ddd()`, and `check_conflicts()` in one concise Python script with `auto_release=True`.
+- **Non-File Resource & Sequence Locks (`python3 -m pact.resources`):** Atomic `flock` allocation of DB migration/ADR numbers (`next-seq`), live loopback `port:auto` leases, and pre-push cross-worktree conflict scans via `<git-common-dir>/magi_resources.json`.
+
+---
+
 ## Executable DDD Bounded-Context Guard (`ddd_guard.py`)
 
-Prompt instructions alone do not stop AI agents from importing across domain boundaries or introducing circular dependencies. MAGI Pact ships a **zero-dependency Python stdlib AST import and cycle checker** (`ddd_guard.py` + `ddd_contexts.json`) that validates module boundaries deterministically and exits with **code `2`** on any violation or import cycle.
+Prompt instructions alone do not stop AI agents from importing across domain boundaries or introducing circular dependencies. MAGI Pact ships a **zero-dependency Python stdlib AST import and cycle checker** (`magi_1/ddd_guard.py` + `ddd_contexts.json`, alongside `python3 -m pact.ddd`) that validates module boundaries deterministically and exits with **code `2`** on any violation or import cycle.
 
 - Works for both **`MAGI_0`** and **`MAGI_1`** repositories and is exposed to AI agents via the read-only `magi_check_ddd` MCP tool.
 - For larger polyglot or enterprise codebases, `ddd_guard.py` pairs cleanly with MIT/BSD open-source boundary tools such as **`tach`**, **`import-linter`**, and **`dependency-cruiser`**.
@@ -139,7 +151,7 @@ Prompt instructions alone do not stop AI agents from importing across domain bou
 
 ## Scripting-First "Code Mode" (`--json` Everywhere)
 
-Instead of burning multi-turn LLM round-trips to inspect room state, compose deterministic shell or Python pipelines directly over `magi.py --json`. Read commands (`who`, `claims`, `resources`, `seq list`, `inbox`, `room`, `doctor`) emit machine-readable JSON for one-shot scripts, pre-commit hooks, and CI checks:
+Instead of burning multi-turn LLM round-trips to inspect room state, compose deterministic shell or Python pipelines directly over `magi.py --json` (or `from pact.sdk import MagiRoom`). Read commands (`who`, `claims`, `resources`, `seq list`, `inbox`, `room`, `doctor`) emit machine-readable JSON for one-shot scripts, pre-commit hooks, and CI checks:
 
 ```bash
 # One-shot pipeline: check room health, active claims, and reserved ports without extra LLM turns
@@ -203,7 +215,7 @@ python3 herder_gui.py --https --open  # Local HTTPS (TLS 1.2+) Herder GUI on htt
   - **Resources & Sequences:** `magi_resources`, `magi_seq_list`
   - **Bounded Filesystem (`fsmcp`):** `magi_fs_list`, `magi_fs_read`
   - **Architecture Guard:** `magi_check_ddd`
-- **MCP Resources (`resources/list` + `resources/read`):** Exposes room state directly via `pact://` URIs.
+- **MCP Resources (`resources/list` + `resources/read`):** Exposes room state directly via `pact://` URIs. *(For standalone `MAGI_0` fleets, `magi_0/mcp_server.py` also provides a lightweight 4-tool + `magi0://` stdio server, and `python3 -m pact.fsmcp` provides progressive-disclosure FSMCP.)*
 
 Add it to your MCP config (`.mcp.json`, `~/.cursor/mcp.json`, VS Code `mcp.json`, or Codex/Antigravity MCP settings):
 

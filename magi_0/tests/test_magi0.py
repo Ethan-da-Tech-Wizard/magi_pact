@@ -4,16 +4,19 @@
 # ==============================================================================
 # PROGRAM:       magi_0/tests/test_magi0.py
 # PROGRAMMER:    Magi Pact Open Contributors
-# LAST MODIFIED: 2026-12-04
+# LAST MODIFIED: 2026-12-07
 # PURPOSE:       Deterministic stdlib unittest suite verifying 32-seat
 #                first-come-first-served seating, outbox messaging, claim
-#                collision refusal, STOP brake, security hardening, JSON
-#                resilience, and check_magi0.py gate enforcement in MAGI_0.
+#                collision refusal, unclaim, room feed, doctor, --json CLI,
+#                tap_in.py onboarding, mcp_server.py stdio JSON-RPC, STOP
+#                brake, security hardening, JSON resilience, and check_magi0.py.
 #
 # CHANGE HISTORY:
 #   2026-12-03  Magi 2  Initial MAGI_0 test suite conforming to Rule 16.
 #   2026-12-04  Magi 2  Expanded E2E, 32-seat grid, claims, staleness/reap,
 #                       symlink/path security, JSON resilience, and gate tests.
+#   2026-12-07  Magi 2  Added tests for claims, unclaim, room, doctor, --json,
+#                       tap_in.py, and mcp_server.py stdio JSON-RPC round-trip.
 # ==============================================================================
 
 """Deterministic unit and E2E security tests for MAGI_0."""
@@ -38,6 +41,8 @@ if str(MAGI0_ROOT) not in sys.path:
 
 import check_magi0  # noqa: E402
 import magi  # noqa: E402
+import mcp_server  # noqa: E402
+import tap_in  # noqa: E402
 
 
 class TestMagi0Fleet(unittest.TestCase):
@@ -629,6 +634,256 @@ class TestMagi0Fleet(unittest.TestCase):
         self.assertTrue(any("github_pat" in msg and ":2" in msg for msg in findings))
         self.assertFalse(any(synthetic_pat in msg for msg in findings))
         leak_file.unlink()
+
+    # --------------------------------------------------------------------------
+    # 9. Solo-Essential Commands: claims, unclaim, room, doctor & --json Parity
+    # --------------------------------------------------------------------------
+    def test_claims_unclaim_and_json_outputs(self) -> None:
+        """Verify claims, unclaim (targeted & --all), and --json outputs for who/claims/inbox."""
+        # Step 1: Seat Magi 1 and Magi 2 and claim two paths on Seat 1.
+        self._run_cli(["sit", "--cli", "claude", "--host", "node-a"])
+        self._run_cli(["sit", "--cli", "codex", "--host", "node-b"])
+        self.assertEqual(
+            self._run_cli(["claim", "src/alpha.py", "src/beta.py", "--seat", "1"])[0], 0
+        )
+
+        # Step 2: Verify who --json omits token_sha256 and reports both active seats.
+        # Robot CLI JSON output must never leak private or hashed session tokens.
+        rc, who_json_raw = self._run_cli(["who", "--json"])
+        self.assertEqual(rc, 0)
+        who_data = json.loads(who_json_raw)
+        self.assertEqual(len(who_data), 2)
+        self.assertEqual(who_data[0]["seat"], 1)
+        self.assertEqual(who_data[0]["status"], "active")
+        self.assertNotIn("token_sha256", who_data[0])
+
+        # Step 3: Verify claims (human & --json) lists both claims.
+        # Active claims are sorted deterministically by seat and path.
+        rc, claims_text = self._run_cli(["claims"])
+        self.assertEqual(rc, 0)
+        self.assertIn("src/alpha.py", claims_text)
+        rc, claims_json_raw = self._run_cli(["claims", "--json"])
+        self.assertEqual(rc, 0)
+        claims_data = json.loads(claims_json_raw)
+        self.assertEqual([c["path"] for c in claims_data], ["src/alpha.py", "src/beta.py"])
+
+        # Step 4: Unclaim src/alpha.py on Seat 1 so Seat 2 can claim it cleanly.
+        # Targeted unclaim releases only the specified path without touching beta.py.
+        self.assertEqual(self._run_cli(["unclaim", "src/alpha.py", "--seat", "1"])[0], 0)
+        self.assertEqual(self._run_cli(["claim", "src/alpha.py", "--seat", "2"])[0], 0)
+
+        # Step 5: Unclaim --all on Seat 1 clears remaining beta.py while keeping Seat 2's claim.
+        # Single-writer isolation ensures Seat 1 cannot affect Seat 2's claims.json.
+        self.assertEqual(self._run_cli(["unclaim", "--all", "--seat", "1"])[0], 0)
+        rc, claims_after_raw = self._run_cli(["claims", "--json"])
+        self.assertEqual(rc, 0)
+        claims_after = json.loads(claims_after_raw)
+        self.assertEqual(len(claims_after), 1)
+        self.assertEqual(claims_after[0]["seat"], 2)
+        self.assertEqual(claims_after[0]["path"], "src/alpha.py")
+
+        # Step 6: Calling unclaim with neither paths nor --all fails closed.
+        with self.assertRaises(SystemExit):
+            self._run_cli(["unclaim", "--seat", "2"])
+
+        # Step 7: Verify inbox --json delivers structured sanitized messages and honors --peek.
+        # ANSI escape sequences are stripped before JSON serialization and cursor stays untouched.
+        self._run_cli(
+            ["send", "--seat", "1", "--to", "2", "--kind", "result", "--packet", "J1", "\x1b[32mOK\x1b[0m"]
+        )
+        rc, inbox_json_raw = self._run_cli(["inbox", "--seat", "2", "--peek", "--json"])
+        self.assertEqual(rc, 0)
+        inbox_data = json.loads(inbox_json_raw)
+        self.assertEqual(len(inbox_data), 1)
+        self.assertEqual(inbox_data[0]["text"], "OK")
+        self.assertFalse((magi.seat_dir(2) / "cursor.json").exists())
+
+    def test_room_feed_and_doctor_health_checks(self) -> None:
+        """Verify room chronological feed/filters/JSON and doctor read-only diagnostics."""
+        # Step 1: Seat two agents and send messages of different kinds.
+        self._run_cli(["sit", "--cli", "claude", "--host", "node-a"])
+        self._run_cli(["sit", "--cli", "gemini", "--host", "node-b"])
+        self._run_cli(["send", "--seat", "1", "--to", "all", "--kind", "proposal", "--packet", "R1", "Plan A"])
+        self._run_cli(["send", "--seat", "2", "--to", "1", "--kind", "review", "--packet", "R2", "Looks good"])
+
+        # Step 2: Verify room --json returns both messages, and --kind / --seat / --limit filter cleanly.
+        rc, room_raw = self._run_cli(["room", "--json"])
+        self.assertEqual(rc, 0)
+        room_msgs = json.loads(room_raw)
+        self.assertEqual(len(room_msgs), 2)
+        rc, filtered_raw = self._run_cli(["room", "--kind", "review", "--seat", "2", "--limit", "1", "--json"])
+        self.assertEqual(rc, 0)
+        filtered = json.loads(filtered_raw)
+        self.assertEqual(len(filtered), 1)
+        self.assertEqual(filtered[0]["packet"], "R2")
+
+        # Step 3: Verify doctor --json passes on a healthy room.
+        rc, doc_raw = self._run_cli(["doctor", "--json"])
+        self.assertEqual(rc, 0)
+        doc = json.loads(doc_raw)
+        self.assertTrue(doc["ok"])
+        self.assertFalse(doc["stop_active"])
+        self.assertEqual(doc["active_seats"], 2)
+
+        # Step 4: Verify doctor reports STOP_ACTIVE and returns exit code 1 when comms/STOP exists.
+        self._run_cli(["stop", "--reason", "maintenance"])
+        rc, doc_stop_raw = self._run_cli(["doctor", "--json"])
+        self.assertEqual(rc, 1)
+        doc_stop = json.loads(doc_stop_raw)
+        self.assertFalse(doc_stop["ok"])
+        self.assertTrue(doc_stop["stop_active"])
+        self._run_cli(["stop", "--clear"])
+
+    # --------------------------------------------------------------------------
+    # 10. tap_in.py 1-Command Solo Onboarding Tests
+    # --------------------------------------------------------------------------
+    def test_tap_in_auto_init_seat_card_json_and_stop_guard(self) -> None:
+        """Verify tap_in.py auto-initializes comms/, sits, runs doctor, and fails closed on STOP."""
+        # Step 1: Remove comms/ to prove tap_in.py auto-initializes the workspace cleanly.
+        magi.COMMS_DIR.rmdir()
+        self.assertFalse(magi.COMMS_DIR.exists())
+
+        # Step 2: Run tap_in.py in --json mode and verify seat card + healthy doctor report.
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = tap_in.main(["--cli", "claude", "--host", "solo-box", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertTrue(magi.COMMS_DIR.exists())
+        data = json.loads(buf.getvalue())
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["seat"], 1)
+        self.assertEqual(data["cli"], "claude")
+        self.assertEqual(data["host"], "solo-box")
+        self.assertTrue(data["doctor"]["ok"])
+
+        # Step 3: Run tap_in.py in human-readable mode for Seat 2.
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            rc2 = tap_in.main(["--cli", "codex", "--host", "solo-box"])
+        self.assertEqual(rc2, 0)
+        self.assertIn("MAGI_0 SOLO SEAT CARD", buf2.getvalue())
+        self.assertIn("Magi 2", buf2.getvalue())
+
+        # Step 4: Activate STOP and confirm tap_in.py fails closed with exit code 1.
+        self._run_cli(["stop"])
+        buf3 = io.StringIO()
+        with contextlib.redirect_stdout(buf3):
+            rc3 = tap_in.main(["--cli", "gemini", "--json"])
+        self.assertEqual(rc3, 1)
+        err_data = json.loads(buf3.getvalue())
+        self.assertFalse(err_data["ok"])
+        self.assertTrue(err_data["stop_active"])
+
+    # --------------------------------------------------------------------------
+    # 11. mcp_server.py Stdio JSON-RPC 2.0 Round-Trip Tests
+    # --------------------------------------------------------------------------
+    def test_mcp_server_stdio_roundtrip_resources_tools_and_stop_guard(self) -> None:
+        """Verify MAGI_0 MCP stdio server resources, 4 read-only tools, annotations, and STOP guard."""
+        # Step 1: Populate workspace with 2 seats, 1 claim, 1 message, and MASTER_HANDOFF.md.
+        self._run_cli(["sit", "--cli", "claude", "--host", "node-1"])
+        self._run_cli(["sit", "--cli", "codex", "--host", "node-2"])
+        self._run_cli(["claim", "src/mcp_target.py", "--seat", "1"])
+        self._run_cli(
+            ["send", "--seat", "1", "--to", "2", "--kind", "handoff", "--packet", "M0-1", "Ready for review"]
+        )
+        (self.root / "MASTER_HANDOFF.md").write_text("# Handoff\nSolo fleet ready.\n", encoding="utf-8")
+
+        # Step 2: Drive a full JSON-RPC 2.0 stdio session through serve_streams().
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/list"},
+            {"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "magi0://seats"}},
+            {"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "magi0://claims"}},
+            {"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {"uri": "magi0://handoff"}},
+            {"jsonrpc": "2.0", "id": 7, "method": "resources/read", "params": {"uri": "magi0://room"}},
+            {"jsonrpc": "2.0", "id": 8, "method": "tools/list"},
+            {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "magi0_status", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "magi0_who", "arguments": {}}},
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "magi0_claims", "arguments": {}}},
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {"name": "magi0_inbox_peek", "arguments": {"seat": 2}},
+            },
+        ]
+        stdin_stream = io.StringIO("\n".join(json.dumps(r) for r in requests) + "\n")
+        stdout_stream = io.StringIO()
+        server = mcp_server.Magi0McpServer(root_dir=self.root)
+        self.assertEqual(server.serve_streams(stdin_stream, stdout_stream), 0)
+
+        # Parse responses keyed by JSON-RPC id (notification produces no response).
+        responses = {
+            resp["id"]: resp
+            for resp in (json.loads(line) for line in stdout_stream.getvalue().splitlines() if line.strip())
+        }
+        self.assertEqual(len(responses), 12)
+
+        # Verify initialize capabilities advertise both tools and resources.
+        caps = responses[1]["result"]["capabilities"]
+        self.assertIn("tools", caps)
+        self.assertIn("resources", caps)
+        self.assertEqual(responses[2]["result"], {})
+
+        # Verify all 4 canonical resources are listed and readable.
+        # Confirm seats, claims, handoff markdown, and room feed return expected payloads.
+        res_uris = [r["uri"] for r in responses[3]["result"]["resources"]]
+        self.assertEqual(
+            res_uris,
+            ["magi0://seats", "magi0://claims", "magi0://handoff", "magi0://room"],
+        )
+        seats_res = json.loads(responses[4]["result"]["contents"][0]["text"])
+        self.assertEqual(len(seats_res), 2)
+        claims_res = json.loads(responses[5]["result"]["contents"][0]["text"])
+        self.assertEqual(claims_res[0]["path"], "src/mcp_target.py")
+        self.assertIn("Solo fleet ready.", responses[6]["result"]["contents"][0]["text"])
+        room_res = json.loads(responses[7]["result"]["contents"][0]["text"])
+        self.assertEqual(room_res[0]["packet"], "M0-1")
+
+        # Verify all 4 tools carry readOnlyHint=True ToolAnnotations.
+        # Every MAGI_0 MCP tool must explicitly declare non-destructive read-only semantics.
+        tools_list = responses[8]["result"]["tools"]
+        self.assertEqual(
+            [t["name"] for t in tools_list],
+            ["magi0_status", "magi0_who", "magi0_claims", "magi0_inbox_peek"],
+        )
+        for tool in tools_list:
+            self.assertTrue(tool["annotations"]["readOnlyHint"])
+            self.assertFalse(tool["annotations"]["destructiveHint"])
+
+        # Verify tool call payloads and non-mutating inbox peek behavior.
+        # Confirm status, who, claims, and inbox_peek return structured JSON results.
+        status_payload = json.loads(responses[9]["result"]["content"][0]["text"])
+        self.assertTrue(status_payload["ok"])
+        self.assertFalse(status_payload["stop_active"])
+        self.assertEqual(status_payload["active_seats"], 2)
+        who_payload = json.loads(responses[10]["result"]["content"][0]["text"])
+        self.assertEqual(who_payload["count"], 2)
+        claims_payload = json.loads(responses[11]["result"]["content"][0]["text"])
+        self.assertEqual(claims_payload["count"], 1)
+        peek_payload = json.loads(responses[12]["result"]["content"][0]["text"])
+        self.assertEqual(peek_payload["unread_count"], 1)
+        self.assertEqual(peek_payload["messages"][0]["text"], "Ready for review")
+        # Confirm magi0_inbox_peek never created or mutated Seat 2's cursor.json.
+        self.assertFalse((magi.seat_dir(2) / "cursor.json").exists())
+
+        # Step 3: Activate comms/STOP and verify operational tools + resources fail closed.
+        # magi0_status remains callable to report stop_active=True while others refuse reads.
+        self._run_cli(["stop"])
+        stop_who = server.call_tool("magi0_who", {})
+        self.assertTrue(stop_who["isError"])
+        self.assertTrue(json.loads(stop_who["content"][0]["text"])["stop_active"])
+        stop_status = server.call_tool("magi0_status", {})
+        self.assertFalse(stop_status["isError"])
+        self.assertTrue(json.loads(stop_status["content"][0]["text"])["stop_active"])
+        stop_res = server.handle_message(
+            {"jsonrpc": "2.0", "id": 99, "method": "resources/read", "params": {"uri": "magi0://seats"}}
+        )
+        assert stop_res is not None
+        self.assertIn("error", stop_res)
+        self.assertIn("STOP_ACTIVE", stop_res["error"]["message"])
 
 
 if __name__ == "__main__":

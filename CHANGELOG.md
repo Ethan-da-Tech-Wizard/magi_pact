@@ -5,6 +5,15 @@ All notable changes to **MAGI Pact** are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Non-File Resource & Sequence Coordinator (`pact/resources.py`)**: Atomic `fcntl.flock` + `<git-common-dir>` shared ledger for monotonic sequence allocation (`next-seq` for DB migrations / ADRs), typed logical leases (`port:auto` with live `127.0.0.1` probe, `db`, `schema`, `env`, `lockfile`), cross-worktree `check-conflicts` pre-push/CI gate, `PactHerder` + `pact/cli.py` wiring, and 7th read-only MCP tool `magi_resources` in `magi_1/mcp_server.py`.
+- **Executable DDD & Open-Source Interop (`pact/ddd.py`)**: Machine-readable `magi_contexts.json` (`magi_contexts.example.json`), stdlib Python AST cross-context boundary checker, low-token `preflight`, and automatic interop with MIT open-source tools (`tach`, `dependency-cruiser`, `.beads/issues.jsonl`).
+- **FSMCP Progressive-Disclosure MCP & Code Mode SDK (`pact/fsmcp.py`, `pact/sdk.py`)**: 4-tool deterministic stdio MCP server (`2025-03-26` + `2026-07-28` `server/discover`) with 6 `magi://` MCP resources, `--export-fs` progressive-disclosure filesystem tree, and `MagiRoom` Python Code Mode SDK (`auto_release=True`).
+- **`MAGI_0` Solo Route Parity (`magi_0/`)**: Added 1-command `magi_0/tap_in.py`, zero-dependency read-only `magi_0/mcp_server.py` (4 tools + 4 `magi0://` resources), `claims`/`unclaim`/`room`/`doctor` commands, and `--json` Robot CLI parity across `who`, `claims`, `inbox`, `room`, and `doctor`.
+- **Dual-Route Documentation**: Clarified **Route 1 (`magi_0/` — Working with Yourself)** vs **Route 2 (`magi_1/` — Working with Others & Yourself)** in `README.md` and added [`docs/FSMCP_AND_SCRIPTING.md`](docs/FSMCP_AND_SCRIPTING.md).
+
 ## [2.2.0] - 2026-12-07
 
 ### Added

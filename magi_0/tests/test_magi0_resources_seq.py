@@ -243,24 +243,25 @@ class TestMagi0ResourcesAndSequences(unittest.TestCase):
             )[0],
             0,
         )
-        # Peek returns unread messages as JSON without advancing cursor.json.
+        # Peek returns unread messages as a sanitized JSON list without advancing cursor.json.
         rc_peek, out_peek = self._run_cli(["inbox", "--seat", "2", "--peek", "--json"])
         self.assertEqual(rc_peek, 0)
         peek_data = json.loads(out_peek)
-        self.assertEqual(peek_data["count"], 1)
-        self.assertFalse(peek_data["acknowledged"])
+        self.assertEqual(len(peek_data), 1)
+        self.assertEqual(peek_data[0]["text"], "hello")
+        self.assertFalse((magi.seat_dir(2) / "cursor.json").exists())
 
         # --all acknowledges unread messages and persists cursor.json.
         rc_ack, out_ack = self._run_cli(["inbox", "--seat", "2", "--all", "--json"])
         self.assertEqual(rc_ack, 0)
         ack_data = json.loads(out_ack)
-        self.assertEqual(ack_data["count"], 1)
-        self.assertTrue(ack_data["acknowledged"])
+        self.assertEqual(len(ack_data), 1)
+        self.assertTrue((magi.seat_dir(2) / "cursor.json").exists())
 
         # Step 4: Subsequent inbox --json poll reports zero unread messages.
         rc_empty, out_empty = self._run_cli(["inbox", "--seat", "2", "--all", "--json"])
         self.assertEqual(rc_empty, 0)
-        self.assertEqual(json.loads(out_empty)["count"], 0)
+        self.assertEqual(json.loads(out_empty), [])
 
     def test_doctor_json_reports_seats_collisions_stop_and_sequences(self) -> None:
         """Verify doctor --json checks seats, stale seats, collisions, STOP, and sequences."""
@@ -278,9 +279,11 @@ class TestMagi0ResourcesAndSequences(unittest.TestCase):
         self.assertEqual(rc_ok, 0)
         report_ok = json.loads(out_ok)
         # Confirm active/stale seat counts, sequence discovery, and clear STOP state.
+        self.assertTrue(report_ok["ok"])
         self.assertTrue(report_ok["healthy"])
         self.assertEqual(report_ok["active_seats"], 2)
-        self.assertEqual(report_ok["stale_seats"], [3])
+        self.assertEqual(report_ok["stale_seats"], 1)
+        self.assertEqual(report_ok["stale_seat_ids"], [3])
         self.assertEqual(report_ok["sequences"], ["migrations"])
         self.assertFalse(report_ok["stop_active"])
 

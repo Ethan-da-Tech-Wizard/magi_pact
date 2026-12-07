@@ -47,6 +47,7 @@ acts as an accessible, scriptable protocol client:
 # Standard Library Imports
 # ------------------------------------------------------------------------------
 import argparse   # Standard Python command-line argument parsing library
+import json       # JSON formatting for --json CLI output
 import os         # Operating system environment variable inspection
 import sys        # System-specific parameters, exits, and standard streams
 from pathlib import Path  # Object-oriented filesystem path manipulation
@@ -67,6 +68,11 @@ from .dataset import (
     reconcile_mesh_shards,
     generate_language_matrix,
     DOMAINS,
+)
+from .resources import (
+    DEFAULT_LEASE_TTL_SECONDS,
+    DEFAULT_PORT_RANGE,
+    _parse_port_range,
 )
 
 
@@ -524,6 +530,137 @@ def cmd_dataset(args: argparse.Namespace) -> None:
         print(f"  • {d.ljust(20)}: {count} gold verified exemplar(s)")
 
 
+def _resolve_cli_seat(seat_arg) -> int:
+    """Resolve seat ID from CLI argument, MAGI_SEAT env var, or default 0."""
+    if seat_arg is not None:
+        return int(seat_arg)
+    try:
+        return int(os.environ.get("MAGI_SEAT", 0))
+    except (ValueError, TypeError):
+        return 0
+
+
+def cmd_next_seq(args: argparse.Namespace) -> None:
+    """Allocates the next monotonic sequence number (e.g. migration or ADR)."""
+    herder = get_herder(args.dir)
+    seat_id = _resolve_cli_seat(args.seat)
+    res = herder.next_seq(
+        seat_id=seat_id,
+        namespace=args.namespace,
+        width=args.width,
+        prefix=args.prefix,
+        seed_dir=args.seed_dir,
+        intent=args.intent,
+    )
+    if args.as_json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+    else:
+        print(
+            f"🔢 Allocated {res['namespace']}: {res['formatted']} "
+            f"(Seat {seat_id:02d}, next={res['next']})"
+        )
+
+
+def cmd_reserve(args: argparse.Namespace) -> None:
+    """Reserves a typed logical resource lease (port:auto, db:..., schema:..., etc.)."""
+    herder = get_herder(args.dir)
+    seat_id = _resolve_cli_seat(args.seat)
+    res = herder.reserve_resource(
+        seat_id=seat_id,
+        resource=args.resource,
+        ttl_seconds=args.ttl,
+        intent=args.intent,
+        port_range=args.port_range,
+        check_socket=not args.no_check_socket,
+    )
+    if args.as_json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+    elif res["ok"]:
+        verb = "Refreshed" if res.get("refreshed") else "Reserved"
+        print(
+            f"🔒 {verb} '{res['resource']}' for Seat {seat_id:02d} "
+            f"(expires_in={res['expires_in']}s)"
+        )
+    else:
+        print(f"❌ REFUSED: {res.get('message', res.get('error'))}")
+    if not res["ok"]:
+        sys.exit(1)
+
+
+def cmd_unreserve(args: argparse.Namespace) -> None:
+    """Releases one or all typed logical resource leases owned by a seat."""
+    herder = get_herder(args.dir)
+    seat_id = _resolve_cli_seat(args.seat)
+    res = herder.release_resource(
+        seat_id=seat_id,
+        resource=args.resource,
+        release_all=args.release_all,
+    )
+    if args.as_json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+    elif res["ok"]:
+        released_str = ", ".join(res["released"]) if res["released"] else "none"
+        print(f"🔓 Released {res['count']} lease(s) for Seat {seat_id:02d}: {released_str}")
+    else:
+        print(f"❌ FAILED: {res.get('message', res.get('error'))}")
+    if not res["ok"]:
+        sys.exit(1)
+
+
+def cmd_resources(args: argparse.Namespace) -> None:
+    """Displays active logical resource leases and sequence watermarks (read-only)."""
+    herder = get_herder(args.dir)
+    res = herder.list_resources()
+    if args.as_json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+        return
+    print("\n" + "=" * 64)
+    print(" 🧩 MAGI PACT: RESOURCE LEASES & SEQUENCE WATERMARKS")
+    print("=" * 64)
+    print(f"State File: {res['state_path']}")
+    print(f"\nActive Leases ({res['active_lease_count']}):")
+    if not res["leases"]:
+        print("  None.")
+    else:
+        for key, info in res["leases"].items():
+            print(
+                f"  🔒 {key} -> {info['holder']} "
+                f"(expires_in={info['expires_in']}s, intent={info.get('intent', '')})"
+            )
+    print(f"\nSequence Watermarks ({res['sequence_count']}):")
+    if not res["sequences"]:
+        print("  None.")
+    else:
+        for ns, info in res["sequences"].items():
+            print(
+                f"  🔢 {ns}: next={info['next']} (last={info.get('last_allocated')})"
+            )
+    print("=" * 64 + "\n")
+
+
+def cmd_check_conflicts(args: argparse.Namespace) -> None:
+    """Scans git worktrees for duplicate migration/ADR prefixes and unreserved shared files."""
+    herder = get_herder(args.dir)
+    res = herder.check_resource_conflicts(
+        base=args.base,
+        migration_dir=args.migration_dir,
+        adr_dir=args.adr_dir,
+        repo_root=args.repo_root,
+    )
+    if args.as_json:
+        print(json.dumps(res, indent=2, sort_keys=True))
+    else:
+        count = len(res["conflicts"])
+        status_lbl = "OK (0 conflicts)" if res["ok"] else f"{count} conflict(s) found"
+        print(
+            f"🔎 Checked {len(res['checked_worktrees'])} worktree(s) vs {res['base']}: {status_lbl}"
+        )
+        for c in res["conflicts"]:
+            print(f"  ⚠️  {c.get('message', c)}")
+    if not res["ok"]:
+        sys.exit(1)
+
+
 # ==============================================================================
 # Main Parser Setup and Command Dispatch
 # ==============================================================================
@@ -633,6 +770,45 @@ def main() -> None:
     p_ds.add_argument("--reconcile", action="store_true", help="Reconcile all peer shards in exchange/ without overwrites")
     p_ds.add_argument("--status", action="store_true", help="Show language domain coverage")
 
+    # next-seq
+    p_nseq = sub.add_parser("next-seq", help="Allocate the next monotonic sequence number (migration, adr)")
+    p_nseq.add_argument("namespace", help="Sequence namespace (e.g. migration, adr)")
+    p_nseq.add_argument("--seat", type=int, default=None, help="Your seat ID (default: MAGI_SEAT or 0)")
+    p_nseq.add_argument("--width", type=int, default=4, help="Zero-padding width (default: 4)")
+    p_nseq.add_argument("--prefix", default="", help="Optional prefix (e.g. 'V')")
+    p_nseq.add_argument("--seed-dir", type=Path, default=None, help="Scan directory so next >= max_on_disk + 1")
+    p_nseq.add_argument("--intent", default="", help="Short description of what this sequence ID is for")
+    p_nseq.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
+
+    # reserve
+    p_rsv = sub.add_parser("reserve", help="Reserve a typed logical resource (port:auto, db:..., schema:...)")
+    p_rsv.add_argument("resource", help="Typed resource (<type>:<key>, e.g. port:auto)")
+    p_rsv.add_argument("--seat", type=int, default=None, help="Your seat ID (default: MAGI_SEAT or 0)")
+    p_rsv.add_argument("--ttl", type=int, default=DEFAULT_LEASE_TTL_SECONDS, help="Lease TTL in seconds")
+    p_rsv.add_argument("--intent", default="", help="Reason for reserving this resource")
+    p_rsv.add_argument("--port-range", type=_parse_port_range, default=DEFAULT_PORT_RANGE, help="START-END range for port:auto")
+    p_rsv.add_argument("--no-check-socket", action="store_true", help="Skip loopback TCP bind check for port:auto")
+    p_rsv.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
+
+    # unreserve
+    p_ursv = sub.add_parser("unreserve", help="Release an owned typed logical resource lease")
+    p_ursv.add_argument("resource", nargs="?", default=None, help="Resource to release")
+    p_ursv.add_argument("--seat", type=int, default=None, help="Your seat ID (default: MAGI_SEAT or 0)")
+    p_ursv.add_argument("--all", dest="release_all", action="store_true", help="Release all leases held by this seat")
+    p_ursv.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
+
+    # resources
+    p_res_list = sub.add_parser("resources", help="List active logical resource leases and sequence watermarks")
+    p_res_list.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
+
+    # check-conflicts
+    p_chk = sub.add_parser("check-conflicts", help="Scan git worktrees for migration/ADR prefix and shared-file collisions")
+    p_chk.add_argument("--base", default="origin/main", help="Base git ref to compare against (default: origin/main)")
+    p_chk.add_argument("--migration-dir", default=None, help="Repo-relative migrations directory")
+    p_chk.add_argument("--adr-dir", default=None, help="Repo-relative ADR directory")
+    p_chk.add_argument("--repo-root", type=Path, default=None, help="Optional git repository root")
+    p_chk.add_argument("--json", dest="as_json", action="store_true", help="Emit JSON output")
+
     args = parser.parse_args()
     if not args.command:
         parser.print_help()
@@ -656,6 +832,11 @@ def main() -> None:
         "release": cmd_release,
         "abli": cmd_abli,
         "dataset": cmd_dataset,
+        "next-seq": cmd_next_seq,
+        "reserve": cmd_reserve,
+        "unreserve": cmd_unreserve,
+        "resources": cmd_resources,
+        "check-conflicts": cmd_check_conflicts,
     }
     dispatch_map[args.command](args)
 
