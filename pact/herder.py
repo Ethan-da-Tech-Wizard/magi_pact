@@ -84,14 +84,22 @@ from .protocol import (
     KIND_CLAIM_LOCK,
     KIND_HEARTBEAT,
     KIND_RELEASE_LOCK,
+    KIND_RESOURCE_LEASE,
+    KIND_RESOURCE_RELEASE,
     KIND_SEAT_CLAIM,
     KIND_SEAT_RELEASE,
+    KIND_SEQUENCE_ALLOC,
     KIND_TASK_DISPATCH,
     SeatState,
     create_vacant_seat,
     current_iso,
     make_envelope,
     validate_envelope,
+)
+from .resources import (
+    DEFAULT_LEASE_TTL_SECONDS,
+    DEFAULT_PORT_RANGE,
+    ResourceCoordinator,
 )
 
 # ------------------------------------------------------------------------------
@@ -162,8 +170,15 @@ class PactHerder:
 
         # Define canonical shared state file paths
         self.claims_file: Path = self.board_dir / "claims.json"
+        self.resources_file: Path = self.board_dir / "resources.json"
         self.messages_file: Path = self.board_dir / "messages.jsonl"
         self.brief_file: Path = self.board_dir / "BRIEF.md"
+
+        # Zero-dependency Resource & Sequence Coordinator bound to board/resources.json
+        self.resource_coordinator: ResourceCoordinator = ResourceCoordinator(
+            state_path=self.resources_file,
+            repo_root=self.root,
+        )
 
         # Sidecar lock file serializing read-modify-write cycles on seat and claim
         # files across processes; _lock_state keeps per-thread reentrancy depth.
@@ -831,6 +846,126 @@ class PactHerder:
         # overwritten or released.
         # Filter out expired locks
         return {k: v for k, v in claims.items() if v.get("expires_epoch", 0) > now}
+
+    # ==========================================================================
+    # Resource & Sequence Coordination (Migrations, Ports, Schemas, Lockfiles)
+    # ==========================================================================
+
+    @staticmethod
+    def _seat_holder_label(seat_id: int) -> str:
+        """Format a canonical holder label for a numeric seat index."""
+        if not (0 <= seat_id < MAX_SEATS):
+            raise ValueError(f"Seat ID must be between 0 and {MAX_SEATS - 1} (received {seat_id})")
+        return f"seat-{seat_id:02d}"
+
+    def next_seq(
+        self,
+        seat_id: int,
+        namespace: str,
+        width: int = 4,
+        prefix: str = "",
+        seed_dir: Optional[Path] = None,
+        intent: str = "",
+    ) -> Dict[str, Any]:
+        """Allocate the next monotonic sequence number and log it to the board."""
+        holder = self._seat_holder_label(seat_id)
+        res = self.resource_coordinator.next_seq(
+            namespace=namespace,
+            holder=holder,
+            width=width,
+            prefix=prefix,
+            seed_dir=seed_dir,
+            intent=intent,
+        )
+        if self.messages_file.exists():
+            env = make_envelope(
+                kind=KIND_SEQUENCE_ALLOC,
+                from_seat=seat_id,
+                to_seat=None,
+                payload={
+                    "namespace": res["namespace"],
+                    "formatted": res["formatted"],
+                    "value": res["value"],
+                    "intent": intent,
+                },
+            )
+            self.record_message(env)
+        return res
+
+    def reserve_resource(
+        self,
+        seat_id: int,
+        resource: str,
+        ttl_seconds: int = DEFAULT_LEASE_TTL_SECONDS,
+        intent: str = "",
+        port_range: Tuple[int, int] = DEFAULT_PORT_RANGE,
+        check_socket: bool = True,
+    ) -> Dict[str, Any]:
+        """Reserve or refresh a typed logical resource lease for `seat_id`."""
+        holder = self._seat_holder_label(seat_id)
+        res = self.resource_coordinator.reserve(
+            resource=resource,
+            holder=holder,
+            ttl=ttl_seconds,
+            intent=intent,
+            port_range=port_range,
+            check_socket=check_socket,
+        )
+        if res.get("ok") and self.messages_file.exists():
+            env = make_envelope(
+                kind=KIND_RESOURCE_LEASE,
+                from_seat=seat_id,
+                to_seat=None,
+                payload={
+                    "resource": res["resource"],
+                    "intent": res.get("intent", ""),
+                    "expires_at": res.get("expires_at", ""),
+                },
+            )
+            self.record_message(env)
+        return res
+
+    def release_resource(
+        self,
+        seat_id: int,
+        resource: Optional[str] = None,
+        release_all: bool = False,
+    ) -> Dict[str, Any]:
+        """Release one or all logical resource leases held by `seat_id`."""
+        holder = self._seat_holder_label(seat_id)
+        res = self.resource_coordinator.release(
+            resource=resource,
+            holder=holder,
+            release_all=release_all,
+        )
+        if res.get("ok") and res.get("released") and self.messages_file.exists():
+            env = make_envelope(
+                kind=KIND_RESOURCE_RELEASE,
+                from_seat=seat_id,
+                to_seat=None,
+                payload={"released": res["released"]},
+            )
+            self.record_message(env)
+        return res
+
+    def list_resources(self) -> Dict[str, Any]:
+        """Return active logical resource leases and sequence watermarks (read-only)."""
+        return self.resource_coordinator.list_state()
+
+    def check_resource_conflicts(
+        self,
+        base: str = "origin/main",
+        migration_dir: Optional[str] = None,
+        adr_dir: Optional[str] = None,
+        repo_root: Optional[Path] = None,
+    ) -> Dict[str, Any]:
+        """Run read-only cross-worktree conflict detection for migrations, ADRs, and shared files."""
+        return self.resource_coordinator.check_conflicts(
+            base=base,
+            migration_dir=migration_dir,
+            adr_dir=adr_dir,
+            repo_root=repo_root or self.root,
+        )
 
     # ==========================================================================
     # Private Filesystem Helpers (Atomic I/O)

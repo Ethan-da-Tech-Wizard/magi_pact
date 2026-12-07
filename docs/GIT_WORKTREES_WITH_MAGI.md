@@ -140,6 +140,78 @@ git checkout main && git pull
 
 ---
 
+## Avoiding Non-File Collisions (DB Migrations, Ports & Shared Schemas)
+
+`git worktree` isolates source files on disk, but parallel agents can still collide on **non-file resources** that Git merges cleanly or never tracks:
+- **DB migrations & ADRs:** Two worktrees both see `0042.sql` and create `0043_users.sql` and `0043_billing.sql` — Git merges both with zero conflict, breaking migration order.
+- **Dev server ports & test databases:** Two worktrees both bind `127.0.0.1:3000` or reset the same local test DB.
+- **Shared lockfiles & schemas:** Simultaneous edits to `package-lock.json`, `uv.lock`, or `prisma/schema.prisma`.
+
+Use the zero-dependency Resource & Sequence Coordinator (`pact.resources`), which automatically stores shared state in `<git-common-dir>/magi_resources.json` across every sibling worktree on your machine:
+
+```bash
+# 1. Allocate a monotonic, never-reused migration or ADR number (seeded from disk)
+python3 -m pact.resources next-seq migration --holder alex-1 --seed-dir migrations --intent "add sessions table"
+# -> 0043  (next worktree calling next-seq gets 0044 automatically)
+
+# 2. Lease the lowest free loopback port (skips leased & bound ports)
+python3 -m pact.resources reserve port:auto --holder alex-1 --intent "vite dev server" --json
+
+# 3. Lease a shared DB, schema, or lockfile before mutating it
+python3 -m pact.resources reserve schema:prisma --holder alex-1 --ttl 1800 --intent "add User.role"
+python3 -m pact.resources list --json
+
+# 4. Scan all local worktrees for duplicate migration/ADR prefixes & unreserved shared files
+python3 -m pact.resources check-conflicts --base origin/main --migration-dir migrations --adr-dir docs/adr
+
+# 5. Release leases when done
+python3 -m pact.resources release --all --holder alex-1
+```
+
+### Local `pre-push` Hook (`.git/hooks/pre-push`)
+
+Block pushes automatically if any sibling worktree introduces a colliding migration/ADR prefix or an unreserved shared schema/lockfile edit:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+python3 -m pact.resources check-conflicts \
+  --base origin/main \
+  --migration-dir migrations \
+  --adr-dir docs/adr
+```
+
+### GitHub Actions CI Gate
+
+Catch duplicate migration or ADR numeric prefixes across pull requests in CI:
+
+```yaml
+name: Resource & Sequence Conflict Check
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  check-conflicts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Check migration & ADR prefix collisions
+        run: |
+          python3 -m pact.resources check-conflicts \
+            --base origin/main \
+            --migration-dir migrations \
+            --adr-dir docs/adr \
+            --json
+```
+
+---
+
 ## Quick Troubleshooting
 
 | Issue / Error | Cause | Fix |

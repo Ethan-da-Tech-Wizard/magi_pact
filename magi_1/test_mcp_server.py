@@ -43,7 +43,7 @@ if str(MAGI1_DIR) not in sys.path:
 
 import mcp_server  # noqa: E402
 
-# Canonical set of 6 safe read-only MCP tools exposed by mcp_server.py.
+# Canonical set of 7 safe read-only MCP tools exposed by mcp_server.py.
 EXPECTED_TOOLS = {
     "magi_status",
     "magi_who",
@@ -51,6 +51,7 @@ EXPECTED_TOOLS = {
     "magi_check_claim",
     "magi_inbox_peek",
     "magi_check_static",
+    "magi_resources",
 }
 
 
@@ -150,9 +151,9 @@ class TestMagiMcpServerStdio(unittest.TestCase):
             self.assertTrue(annotations.get("idempotentHint"), tool["name"])
             self.assertFalse(annotations.get("openWorldHint"), tool["name"])
 
-    def test_tools_call_all_six_safe_tools_over_stdio(self) -> None:
-        """Invoke all 6 read-only tools over stdio and validate structured JSON replies."""
-        # Queue one JSON-RPC tools/call request for each of the 6 safe tools.
+    def test_tools_call_all_seven_safe_tools_over_stdio(self) -> None:
+        """Invoke all 7 read-only tools over stdio and validate structured JSON replies."""
+        # Queue one JSON-RPC tools/call request for each of the 7 safe tools.
         reqs = [
             json.dumps(
                 {
@@ -205,10 +206,18 @@ class TestMagiMcpServerStdio(unittest.TestCase):
                     },
                 }
             ),
+            json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 16,
+                    "method": "tools/call",
+                    "params": {"name": "magi_resources", "arguments": {}},
+                }
+            ),
         ]
-        # Execute all 6 tool calls in a single stdio session.
+        # Execute all 7 tool calls in a single stdio session.
         replies = run_stdio_session(reqs)
-        self.assertEqual(len(replies), 6)
+        self.assertEqual(len(replies), 7)
 
         # Index results by JSON-RPC request ID for clean assertions.
         by_id = {reply["id"]: reply["result"] for reply in replies}
@@ -249,6 +258,17 @@ class TestMagiMcpServerStdio(unittest.TestCase):
         self.assertFalse(by_id[15]["isError"])
         self.assertTrue(check_data["ok"])
         self.assertEqual(check_data["status"], "free")
+
+        # Verify magi_resources returns active leases and sequence watermarks read-only.
+        # Both leases and sequences dictionaries must always be present in the JSON payload.
+        res_data = json.loads(by_id[16]["content"][0]["text"])
+        self.assertFalse(by_id[16]["isError"])
+        self.assertTrue(res_data["ok"])
+        # Confirm top-level resource and sequence containers are returned.
+        self.assertIn("leases", res_data)
+        self.assertIn("sequences", res_data)
+        self.assertIn("active_lease_count", res_data)
+        self.assertIn("sequence_count", res_data)
 
     def test_comms_stop_fail_closed_and_path_traversal_guard(self) -> None:
         """Verify comms/STOP refuses operational tools fail-closed while magi_status reports STOP."""
