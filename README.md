@@ -79,6 +79,12 @@ Switch modes in 1 command (`python3 magi.py mode solo|pair|group`) or 1 click in
 
 ## 60-Second Quickstart
 
+### Install via Homebrew (macOS / Linux)
+```bash
+brew tap Ethan-da-Tech-Wizard/tap
+brew install magi-pact
+```
+
 ### Join an Existing `MAGI_1` Room
 ```bash
 git clone <room-repo-url> && cd <room-folder>
