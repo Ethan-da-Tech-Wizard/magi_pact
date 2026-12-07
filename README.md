@@ -47,6 +47,15 @@ Built for **solo developers** running multiple AI CLIs in parallel, **pairs** co
 | **Code Documentation (`Rule 16`)** | Undocumented AI code dumps with no shared design contract | Automated **`Rule 16`** gate *(self-documenting code standard: header + >=25% comments)* + mandatory pseudocode-first `plans/<chunk>.md` before claiming files |
 | **Security Gates** | Manual review only; secrets and unsafe patterns slip into commits | Local `check_magi1.py` / `check_magi0.py` gates (PII/secrets, YARA, Rule 16, collisions, unit tests) + CI matrix running **Bandit**, **Gitleaks**, and **CodeQL SAST** |
 
+### How does this pair with `git worktree`?
+
+`git worktree` is awesome for isolating checkouts—and **MAGI Pact is built to pair *with* it, not replace it.**
+Worktrees stop agents from stomping on the same working tree, but they don't tell Agent B that Agent A is already burning tokens rewriting `auth.py` on another branch until merge time.
+MAGI Pact adds the **pre-merge coordination layer** across worktrees and branches:
+- **Prevent duplicate token burn:** Agents claim files and post pseudocode plans *before* editing, so two AIs don't solve the same problem twice in parallel worktrees.
+- **Multi-human & multi-machine rooms:** Worktrees are local to one clone on one machine; MAGI Pact syncs seats, claims, and plans across laptops, teammates, and mixed AI CLIs over standard Git or Syncthing.
+- **Shared quality & safety gates:** Every seat clears the same local `Rule 16`, secret/PII, and test checks before anything lands on `main`.
+
 ---
 
 ## Choose Your Edition: `MAGI_1` vs. `MAGI_0`
