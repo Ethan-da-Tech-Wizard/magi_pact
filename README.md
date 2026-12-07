@@ -150,6 +150,7 @@ Sync `./my_personal_fleet` across your own machines using Syncthing (keep `.stig
 > Full guide: [`docs/GITHUB_FLOW.md`](docs/GITHUB_FLOW.md).
 
 ### Key Guides
+- **AAIF Agent Skill Bundle (`SKILL.md` for Claude Code, Codex, Gemini CLI, Antigravity, Copilot):** [`.agents/skills/magi-pact/SKILL.md`](.agents/skills/magi-pact/SKILL.md)
 - **Domain-Driven Design (DDD) for Multi-Agent AI Workflows:** [`docs/DDD_FOR_MULTI_AGENT_WORKFLOWS.md`](docs/DDD_FOR_MULTI_AGENT_WORKFLOWS.md)
 - **Domain-Driven Design for Multi-Agent AI Agents:** [`docs/DDD_FOR_AI_AGENTS.md`](docs/DDD_FOR_AI_AGENTS.md)
 - **Normal Git & GitHub Flow (Branches, Issues & PRs):** [`docs/GITHUB_FLOW.md`](docs/GITHUB_FLOW.md)
