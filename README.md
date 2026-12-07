@@ -28,6 +28,13 @@ Built for **solo developers** running multiple AI CLIs in parallel, **pairs** co
 
 <p align="center"><em>Live demo: multiple AI seats joining a MAGI_1 room, claiming files without collisions, and clearing automated quality/security gates.</em></p>
 
+> ### Why Magi Pact if IDEs already have native subagents?
+> Native subagents inside VS Code, Claude Code, or Cursor are awesome for **one person inside one vendor's IDE on one machine** (we use them ourselves!).
+> Magi Pact solves the coordination layer **above** native subagents:
+> 1. **Cross-Vendor:** Coordinate Claude Code + Codex CLI + Gemini CLI + Cursor + local Ollama/Qwen models in the same repo.
+> 2. **Multi-Human & Multi-Machine:** Coordinate 2–3+ teammates (or your own desktop + laptop) syncing over Git or Syncthing — where single-IDE subagents have zero visibility into each other.
+> 3. **Deterministic Guardrails:** Hard claim refusals, SHA-256 `candidates/` diff lanes, and a local `check_magi1.py` YARA/PII/test gate that work on top of whatever subagents each seat already uses.
+
 <p align="center">
   <img src="docs/assets/herder-gui-preview.png" alt="MAGI_1 Herder GUI — Live multi-agent coordination dashboard" width="720" />
 </p>
