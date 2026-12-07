@@ -202,6 +202,13 @@ cd .. && python3 -m unittest discover -s tests -v
 
 The original 32-seat prototype package (`pact/` and `bin/magi_pact`) remains in the repository for backwards compatibility only. New solo, pair, team, and personal-fleet deployments should use [`magi_1/`](magi_1/README.md) or [`magi_0/`](magi_0/README.md) above. Full Legacy v1 architecture, quickstart commands, and limits are archived in [`docs/LEGACY_V1.md`](docs/LEGACY_V1.md).
 
+**1-Command CLI Quick-Try (`uvx` / `pipx`, zero runtime dependencies):**
+```bash
+uvx --from git+https://github.com/Ethan-da-Tech-Wizard/magi_pact.git magi-pact --help
+# Or install persistently with pipx:
+pipx install git+https://github.com/Ethan-da-Tech-Wizard/magi_pact.git
+```
+
 ---
 
 ## Author & License

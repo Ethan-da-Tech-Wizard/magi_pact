@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ version = "2.1.0"
 description = "MAGI Pact: multi-human and multi-AI agent coordination (MAGI_1 unlimited & MAGI_0 32-seat) plus legacy serverless pact CLI"
 readme = "README.md"
 requires-python = ">=3.9"
-license = {text = "MIT OR Apache-2.0"}
+license = "MIT OR Apache-2.0"
+license-files = ["LICENSE", "LICENSE-MIT", "LICENSE-APACHE"]
 authors = [
     {name = "Magi Mesh Developers"}
 ]
@@ -16,8 +17,6 @@ keywords = ["multi-agent", "ai-coordination", "human-ai-collaboration", "consens
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.9",
