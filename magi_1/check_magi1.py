@@ -20,6 +20,9 @@
 #   2026-12-04  Magi 2  Added Gate 5 zero-dependency threat scanner (magic bytes,
 #                       double extensions, dropper/reverse-shell/cred heuristics)
 #                       and optional real YARA CLI integration.
+#   2026-12-07  Magi 2  Wired executable DDD Boundaries gate (ddd_guard.py) that
+#                       passes cleanly when no manifest exists and fails closed
+#                       on exit-code 2 boundary violations.
 # ==============================================================================
 
 """Automated fail-closed verification gate for MAGI_1."""
@@ -475,6 +478,44 @@ def check_claim_collisions() -> List[str]:
     return failures
 
 
+def check_resource_collisions() -> List[str]:
+    """Detect colliding non-expired resource reservations across live seats.
+
+    Compares resource keys and seat IDs case-insensitively and ignores expired
+    reservations and reservations belonging to stale (idle-timed-out) seats.
+
+    Returns:
+        List[str]: List of resource collision error messages.
+    """
+    failures: List[str] = []
+    now = magi.utc_now()
+    fresh_seats = _fresh_active_seat_ids()
+
+    # Step 1: Filter active resource reservations to exclude expired leases and stale seats.
+    live_resources = []
+    for res in magi.collect_active_resources():
+        seat_key = str(res.get("seat_id", "")).lower()
+        if seat_key not in fresh_seats:
+            continue
+        expires = magi.parse_iso(str(res.get("expires_at", "")))
+        if not expires or expires <= now:
+            continue
+        live_resources.append(res)
+
+    # Step 2: Check every cross-seat pair for case-insensitive exact key collisions.
+    for idx, res_a in enumerate(live_resources):
+        seat_a = str(res_a.get("seat_id", ""))
+        key_a = str(res_a.get("key", "")).strip().lower()
+        for res_b in live_resources[idx + 1 :]:
+            seat_b = str(res_b.get("seat_id", ""))
+            key_b = str(res_b.get("key", "")).strip().lower()
+            if seat_a.lower() != seat_b.lower() and key_a and key_a == key_b:
+                failures.append(
+                    f"Resource collision: {seat_a} ({key_a}) vs {seat_b} ({key_b})"
+                )
+    return failures
+
+
 def check_handoff_budget() -> List[str]:
     """Verify MASTER_HANDOFF.md stays within the 300-word Pillar 5 limit.
 
@@ -799,6 +840,78 @@ def check_threats_and_yara(root_dir: Optional[Path] = None) -> List[str]:
     return failures
 
 
+def check_ddd_boundaries(root_dir: Optional[Path] = None) -> List[str]:
+    """Run ddd_guard.py when ddd_contexts.json exists; fail closed on exit code 2.
+
+    When no ``ddd_contexts.json`` manifest is present, passes cleanly so rooms
+    without bounded-context manifests are unaffected. When a manifest exists,
+    invokes ``ddd_guard.py --root <base_dir> --json`` and surfaces all boundary
+    violations or manifest errors.
+
+    Args:
+        root_dir: Optional override for the MAGI_1 root directory (defaults to ROOT_DIR).
+
+    Returns:
+        List[str]: List of DDD boundary violation or error messages (empty if clean).
+    """
+    base_dir = root_dir if root_dir is not None else ROOT_DIR
+    manifest_path = base_dir / "ddd_contexts.json"
+
+    # Step 1: Reject symlinked manifest files fail-closed; skip cleanly if absent.
+    if manifest_path.is_symlink():
+        return ["Symlink detected at ddd_contexts.json (fail-closed)."]
+    if not manifest_path.exists():
+        return []
+
+    # Step 2: Locate ddd_guard.py safely without following symlinks.
+    guard_script = base_dir / "ddd_guard.py"
+    if not guard_script.exists():
+        guard_script = Path(__file__).resolve().parent / "ddd_guard.py"
+    if guard_script.is_symlink() or not guard_script.is_file():
+        return ["DDD guard script (ddd_guard.py) is missing or symlinked."]
+
+    # Step 3: Execute ddd_guard.py in a contained subprocess with a 30s timeout.
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-B", str(guard_script), "--root", str(base_dir), "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return ["DDD boundary check timed out after 30s."]
+    except OSError as exc:
+        return [f"DDD boundary check failed to execute: {exc}"]
+
+    # Step 4: Exit 0 passes; exit 2 (or any non-zero) fails closed with details.
+    if proc.returncode == 0:
+        return []
+
+    failures: List[str] = []
+    try:
+        payload = json.loads(proc.stdout)
+    except (ValueError, TypeError):
+        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        return [f"DDD guard failed (exit {proc.returncode}): {detail}"]
+
+    if isinstance(payload, dict):
+        violations = payload.get("violations")
+        if isinstance(violations, list) and violations:
+            for item in violations:
+                if isinstance(item, dict):
+                    kind = str(item.get("kind", "violation"))
+                    msg = str(item.get("message", ""))
+                    failures.append(f"[{kind}] {msg}")
+        elif payload.get("error"):
+            failures.append(f"DDD manifest error: {payload['error']}")
+    if not failures:
+        failures.append(f"DDD guard failed with exit code {proc.returncode}.")
+    return failures
+
+
 def run_unit_tests() -> Tuple[bool, str]:
     """Execute the MAGI_1 stdlib unittest suite with explicit UTF-8 decoding.
 
@@ -841,14 +954,18 @@ def main() -> int:
     all_failures: Dict[str, List[str]] = {
         "Rule 16": check_rule16_all(),
         "Claim Collisions": check_claim_collisions(),
+        "Resource Collisions": check_resource_collisions(),
         "Handoff Budget": check_handoff_budget(),
         "PII & Secrets": audit_redacted_patterns(),
         "Threats & YARA": check_threats_and_yara(),
+        "DDD Boundaries": check_ddd_boundaries(),
     }
 
-    # Inform CLI users when the optional system yara binary is not installed.
+    # Inform CLI users when optional system yara or ddd_contexts.json is absent.
     if shutil.which("yara") is None:
         print("[INFO] Optional 'yara' CLI not found; using built-in heuristic threat scanner.")
+    if not (ROOT_DIR / "ddd_contexts.json").exists():
+        print("[INFO] No ddd_contexts.json manifest configured; DDD Boundaries gate passed (no_manifest).")
 
     # Step 2: Run unit tests unless explicitly skipped, always reporting gate status.
     test_ok = True

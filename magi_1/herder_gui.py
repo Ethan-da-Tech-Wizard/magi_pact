@@ -514,14 +514,16 @@ def kick_seat(
     seat_dir = magi.SEATS_DIR / clean_seat
     presence_path = seat_dir / "presence.json"
     claims_path = seat_dir / "claims.json"
+    resources_path = seat_dir / "resources.json"
     magi.assert_no_symlink_in_chain(presence_path, magi.ROOT_DIR)
     magi.assert_no_symlink_in_chain(claims_path, magi.ROOT_DIR)
+    magi.assert_no_symlink_in_chain(resources_path, magi.ROOT_DIR)
 
     presence = magi.read_json_safe(presence_path)
     if not isinstance(presence, dict):
         raise ValueError(f"Seat '{clean_seat}' not found.")
 
-    # Step 2: Mark the seat released and clear its claims.json atomically.
+    # Step 2: Mark the seat released and clear its claims.json & resources.json atomically.
     clean_reason = (
         magi.sanitize_display_text(reason or "", max_chars=128).strip()
         or "kicked_by_host"
@@ -531,6 +533,7 @@ def kick_seat(
     presence["release_reason"] = clean_reason
     magi.atomic_write_json(presence_path, presence)
     magi.atomic_write_json(claims_path, {"seat_id": clean_seat, "claims": []})
+    magi.atomic_write_json(resources_path, {"seat_id": clean_seat, "resources": []})
 
     # Step 3: Optionally add the seat's handle to comms/BLOCKED.txt.
     did_block = False

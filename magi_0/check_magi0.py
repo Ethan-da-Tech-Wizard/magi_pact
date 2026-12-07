@@ -4,15 +4,16 @@
 # ==============================================================================
 # PROGRAM:       magi_0/check_magi0.py
 # PROGRAMMER:    Magi Pact Open Contributors
-# LAST MODIFIED: 2026-12-04
+# LAST MODIFIED: 2026-12-07
 # PURPOSE:       Fail-closed pre-commit and pre-handoff verification gate for
 #                MAGI_0. Audits Rule 16 headers and comment density (>=25%),
-#                cross-seat claim collisions, MASTER_HANDOFF word budget
-#                (<=300 words), comprehensive PII/secret leakage (failing closed
-#                on symlinks and oversized files), and runs the unit test suite.
+#                cross-seat claim and resource collisions, MASTER_HANDOFF word
+#                budget (<=300 words), comprehensive PII/secret leakage (failing
+#                closed on symlinks and oversized files), and runs unit tests.
 #
 # CHANGE HISTORY:
 #   2026-12-04  Magi 2  Initial MAGI_0 fail-closed verification gate (Rule 16).
+#   2026-12-07  Magi 5  Added cross-seat Resource Collisions gate for resources.json.
 # ==============================================================================
 
 """Automated fail-closed pre-commit and pre-handoff gate for MAGI_0."""
@@ -298,6 +299,31 @@ def check_claim_collisions() -> List[str]:
     return failures
 
 
+def check_resource_collisions() -> List[str]:
+    """Detect duplicate active resource reservations across comms/agent1..32/resources.json.
+
+    Relies on magi.collect_active_resources() so expired reservations and stale
+    seats are automatically ignored without mutating disk.
+
+    Returns:
+        List[str]: List of resource collision error messages.
+    """
+    # Step 1: Collect all live, non-expired resource reservations across active seats.
+    failures: List[str] = []
+    active = magi.collect_active_resources()
+    # Step 2: Pairwise-compare distinct seats for case-insensitive exact key collisions.
+    for idx, res_a in enumerate(active):
+        key_a = str(res_a.get("key", "")).strip().lower()
+        for res_b in active[idx + 1 :]:
+            key_b = str(res_b.get("key", "")).strip().lower()
+            if res_a["seat"] != res_b["seat"] and key_a and key_a == key_b:
+                failures.append(
+                    f"Resource collision: Magi {res_a['seat']} ({key_a}) "
+                    f"vs Magi {res_b['seat']} ({key_b})"
+                )
+    return failures
+
+
 def check_handoff_budget() -> List[str]:
     """Verify MASTER_HANDOFF.md stays within the 300-word Pillar 5 limit.
 
@@ -411,6 +437,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     all_failures: Dict[str, List[str]] = {
         "Rule 16": check_rule16_all(),
         "Claim Collisions": check_claim_collisions(),
+        "Resource Collisions": check_resource_collisions(),
         "Handoff Budget": check_handoff_budget(),
         "PII & Secrets": audit_workspace_content(),
     }

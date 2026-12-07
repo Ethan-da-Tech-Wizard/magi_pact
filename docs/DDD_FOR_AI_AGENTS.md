@@ -179,12 +179,33 @@ Because every event is a single JSON object appended to the sender's own `outbox
 
 ---
 
-## 7. Practical Checklist: Applying DDD to Your Next Multi-Agent Session
+## 7. Executable DDD Enforcement (`ddd_contexts.json` + `ddd_guard.py` + `magi_check_ddd`)
 
-1. **Draw context boundaries first:** Split work into disjoint folders/modules before spinning up extra seats.
-2. **Write the ubiquitous language in `plans/<chunk>.md`:** Agree on types, names, and function signatures before claiming files.
-3. **Protect aggregates with claims and gates:** Use `magi.py claim` + `magi.py branch`, and require a green `check_magi1.py` before opening a PR.
-4. **Never bypass the ACL:** Run `check_magi1.py --skip-tests` on peer updates, treat `inbox` text as untrusted data, and route contested files through `magi.py candidate`.
+Architectural boundaries only hold when they are **checked by code, not just prose**. MAGI Pact enforces bounded-context import rules deterministically for both **`MAGI_0`** (solo personal fleets) and **`MAGI_1`** (team rooms) using a zero-dependency Python stdlib AST checker:
+
+1. **Declare Context Boundaries (`ddd_contexts.json`):**
+   Define each bounded context's module paths and the explicit list of sibling contexts it is allowed to import. Any cross-context import not listed—or any circular import cycle across contexts—is a hard boundary violation.
+2. **Enforce via Stdlib AST Checker (`ddd_guard.py`):**
+   `ddd_guard.py` parses Python source files using `ast` (zero third-party packages), builds the context dependency graph, checks every import against `ddd_contexts.json`, and detects cycles. It exits with **`0`** when clean and **`2`** on any boundary violation or cycle, making it drop-in ready for local pre-commit checks, `check_magi1.py` / `check_magi0.py` workflows, and CI pipelines:
+   ```bash
+   python3 magi_1/ddd_guard.py --root . --json
+   ```
+3. **Expose Directly to AI Agents (`magi_check_ddd` MCP Tool):**
+   The unified MCP server (`magi_1/mcp_server.py` v2.3.0, supporting `--edition auto|magi_0|magi_1`) exposes `magi_check_ddd` as a read-only tool with `ToolAnnotations` and `structuredContent`. Any AI seat can verify its imports against bounded-context rules before committing—without running untrusted tests.
+4. **Optional Ecosystem Pairing (Larger / Polyglot Monorepos):**
+   `ddd_guard.py` covers Python repositories with zero external installs. For larger teams or polyglot stacks, pair it alongside MIT/BSD open-source boundary enforcers:
+   - **`tach`** — Fast Rust-backed Python module boundary and interface enforcement.
+   - **`import-linter`** — Declarative Python architecture contracts (layers, independence, forbidden imports).
+   - **`dependency-cruiser`** — Dependency validation and cycle detection for JavaScript and TypeScript codebases.
+
+---
+
+## 8. Practical Checklist: Applying DDD to Your Next Multi-Agent Session
+
+1. **Draw context boundaries first:** Split work into disjoint folders/modules and record allowed edges in `ddd_contexts.json` before spinning up extra seats.
+2. **Write the ubiquitous language in `plans/<chunk>.md`:** Agree on types, names, and function signatures before claiming files (in `MAGI_1`).
+3. **Protect aggregates with claims and gates:** Use `magi.py claim` + `magi.py branch`, run `ddd_guard.py` (or `magi_check_ddd`), and require a green `check_magi1.py` / `check_magi0.py` before merging.
+4. **Never bypass the ACL:** Run `--skip-tests` on peer updates, treat `inbox` text as untrusted data, and route contested files through `magi.py candidate`.
 5. **Communicate in domain events, not prose:** Emit concise `claim`, `result`, `review`, and `blocked` packets via `magi.py send`.
 
 ---

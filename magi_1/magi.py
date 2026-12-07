@@ -56,6 +56,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import secrets
 import shutil
@@ -129,6 +130,15 @@ MAX_MESSAGE_CHARS: int = 2000
 
 # Pattern for safe, portable human handles, seat IDs, and chunk identifiers.
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+# Pattern for safe non-file resource keys (e.g., port:5432, migration:0042, db:test_users).
+SAFE_RESOURCE_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.:/-]{0,63}$")
+
+# Sequence allocator lockfile timeout, stale threshold, and history retention bounds.
+SEQUENCE_LOCK_TIMEOUT_SEC: float = 5.0
+SEQUENCE_LOCK_STALE_SEC: float = 30.0
+MAX_SEQUENCE_ALLOCATIONS_HISTORY: int = 50
+MAX_SEQUENCE_WIDTH: int = 16
 
 # Pattern for strict Git chunk slugs (no leading '-', no '..', max 64 chars).
 SAFE_GIT_CHUNK_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
@@ -212,6 +222,62 @@ def sanitize_slug(raw: str, label: str = "value") -> str:
             f"Error: invalid {label} '{raw}'. Use 1-32 lowercase letters, digits, '-' or '_'."
         )
     return slug
+
+
+def normalize_resource_key(raw: str) -> str:
+    """Normalize and validate a named non-file resource key.
+
+    Supports logical shared resources outside files such as 'port:5432',
+    'migration:0042', 'db:test_users', and 'env:staging'. Rejects control
+    characters, path traversal ('..'), and leading/trailing slashes.
+
+    Args:
+        raw: Raw user-supplied resource key string.
+
+    Returns:
+        str: Lowercase, stripped, validated resource key.
+
+    Raises:
+        SystemExit: If the key is empty, contains disallowed patterns, or fails regex.
+    """
+    # Step 1: Reject non-string inputs and embedded C0/C1 control characters before strip.
+    if not isinstance(raw, str) or any(
+        ord(ch) < 32 or 127 <= ord(ch) <= 159 for ch in raw
+    ):
+        raise SystemExit(
+            f"Error: invalid resource key '{sanitize_display_text(raw)}'. "
+            "Control characters are not allowed."
+        )
+    # Step 2: Normalize whitespace and case, then reject traversal and bad slashes.
+    key = raw.strip().lower()
+    if (
+        not key
+        or ".." in key
+        or key.startswith("/")
+        or key.endswith("/")
+        or not SAFE_RESOURCE_KEY_RE.match(key)
+    ):
+        raise SystemExit(
+            f"Error: invalid resource key '{sanitize_display_text(raw)}'. "
+            "Use 1-64 lowercase chars matching [a-z0-9][a-z0-9_.:/-]* without '..' or leading/trailing '/'."
+        )
+    return key
+
+
+def _sequences_dir() -> Path:
+    """Return the validated directory for atomic monotonic sequence files.
+
+    Resolves dynamically from COMMS_DIR so unit tests that monkeypatch
+    COMMS_DIR automatically isolate sequence storage.
+
+    Returns:
+        Path: Validated Path to comms/sequences inside ROOT_DIR.
+    """
+    # Step 1: Build comms/sequences dynamically and verify root containment.
+    seq_dir = _require_contained_path(COMMS_DIR / "sequences", ROOT_DIR)
+    # Step 2: Reject any symlink in the directory chain before callers use it.
+    assert_no_symlink_in_chain(seq_dir, ROOT_DIR)
+    return seq_dir
 
 
 def _strip_ansi_osc(text: str) -> str:
@@ -833,6 +899,10 @@ def kick_handle(handle: str, block_after: bool = True) -> List[str]:
             presence["release_reason"] = "kicked_by_host"
             atomic_write_json(SEATS_DIR / seat_id / "presence.json", presence)
             atomic_write_json(SEATS_DIR / seat_id / "claims.json", {"seat_id": seat_id, "claims": []})
+            # Also clear non-file resource reservations held by the kicked seat.
+            res_path = _require_contained_path(SEATS_DIR / seat_id / "resources.json", ROOT_DIR)
+            assert_no_symlink_in_chain(res_path, ROOT_DIR)
+            atomic_write_json(res_path, {"seat_id": seat_id, "resources": []})
             kicked.append(seat_id)
     # Step 2: Optionally add handle to BLOCKED.txt so future reads ignore them.
     if block_after:
@@ -1117,6 +1187,280 @@ def collect_active_claims() -> List[Dict[str, Any]]:
     return active
 
 
+def collect_active_resources() -> List[Dict[str, Any]]:
+    """Aggregate all non-expired resource reservations across non-stale active seats.
+
+    Read-only aggregation across comms/seats/<seat_id>/resources.json. Never
+    mutates peer seat files; expired TTLs, stale seats, and blocked handles are
+    filtered dynamically on read.
+
+    Returns:
+        List[Dict[str, Any]]: Active non-file resource reservation records.
+    """
+    now = utc_now()
+    active: List[Dict[str, Any]] = []
+    blocked = load_blocked_handles()
+    config = load_config()
+    idle_limit = int(config.get("idle_timeout_minutes", DEFAULT_IDLE_TIMEOUT_MINUTES))
+    for seat_id, presence in iter_all_seats():
+        # Step 1: Skip released, stale, or blocked seats without mutating disk.
+        if presence.get("status") != "active" or is_seat_stale(presence, idle_limit):
+            continue
+        handle = str(presence.get("handle", "")).strip().lower()
+        prefix = seat_prefix_of(seat_id)
+        if handle in blocked or prefix in blocked or seat_id.lower() in blocked:
+            continue
+        # Step 2: Safely validate and read this seat's resources.json file.
+        res_path = _require_contained_path(SEATS_DIR / seat_id / "resources.json", ROOT_DIR)
+        res_data = read_json_safe(res_path)
+        if not isinstance(res_data, dict):
+            continue
+        raw_resources = res_data.get("resources")
+        if not isinstance(raw_resources, list):
+            continue
+        # Step 3: Filter out expired TTL reservations and attach seat attribution.
+        for item in raw_resources:
+            if not isinstance(item, dict):
+                continue
+            expires = parse_iso(str(item.get("expires_at", "")))
+            if expires and expires > now:
+                enriched = dict(item)
+                enriched["seat_id"] = seat_id
+                enriched["handle"] = handle or prefix
+                active.append(enriched)
+    return active
+
+
+def _record_seat_resources(
+    seat_id: str,
+    presence: Dict[str, Any],
+    keys: List[str],
+    ttl_minutes: int,
+    reason: str = "",
+    chunk: str = "",
+) -> List[Dict[str, Any]]:
+    """Persist one or more resource reservations in THIS seat's resources.json.
+
+    Preserves non-expired existing reservations on other keys, replaces any
+    overlapping keys owned by this same seat with refreshed TTLs, and touches
+    the seat heartbeat.
+
+    Args:
+        seat_id: Verified local seat identifier.
+        presence: Verified seat presence dictionary.
+        keys: Validated, normalized resource keys to record.
+        ttl_minutes: Reservation TTL in minutes (already validated in [1..1440]).
+        reason: Optional sanitized reason string.
+        chunk: Optional sanitized chunk slug.
+
+    Returns:
+        List[Dict[str, Any]]: The newly created/refreshed reservation entries.
+    """
+    # Step 1: Validate seat resources.json path for containment and symlink safety.
+    now = utc_now()
+    expires = now + timedelta(minutes=ttl_minutes)
+    res_path = _require_contained_path(SEATS_DIR / seat_id / "resources.json", ROOT_DIR)
+    assert_no_symlink_in_chain(res_path, ROOT_DIR)
+
+    # Step 2: Retain still-valid existing reservations for keys not being refreshed.
+    current = read_json_safe(res_path)
+    items: List[Dict[str, Any]] = []
+    key_set = set(keys)
+    if isinstance(current, dict) and isinstance(current.get("resources"), list):
+        for item in current["resources"]:
+            if not isinstance(item, dict):
+                continue
+            exp = parse_iso(str(item.get("expires_at", "")))
+            existing_key = str(item.get("key", "")).strip().lower()
+            if exp and exp > now and existing_key not in key_set:
+                items.append(item)
+
+    # Step 3: Append the new/refreshed reservations and write atomically.
+    created: List[Dict[str, Any]] = []
+    for key in keys:
+        entry: Dict[str, Any] = {
+            "key": key,
+            "reason": reason,
+            "chunk": chunk,
+            "reserved_at": utc_iso(now),
+            "expires_at": utc_iso(expires),
+        }
+        items.append(entry)
+        created.append(entry)
+
+    atomic_write_json(res_path, {"seat_id": seat_id, "resources": items})
+    # Step 4: Refresh seat heartbeat so active resource holders stay fresh.
+    touch_seat_heartbeat(seat_id, presence)
+    return created
+
+
+def _acquire_sequence_lock(lock_path: Path, namespace: str) -> None:
+    """Acquire an exclusive cross-platform lockfile with jittered retry/backoff.
+
+    Uses atomic O_CREAT | O_EXCL creation so concurrent threads and processes
+    serialize cleanly on Linux, macOS, and Windows without fcntl. Automatically
+    cleans stale locks older than SEQUENCE_LOCK_STALE_SEC (30s).
+
+    Args:
+        lock_path: Validated path to the namespace lockfile inside ROOT_DIR.
+        namespace: Sanitized sequence namespace name for error diagnostics.
+
+    Raises:
+        SystemExit: If the lock cannot be acquired within SEQUENCE_LOCK_TIMEOUT_SEC.
+    """
+    # Step 1: Validate lockfile path containment and symlink safety upfront.
+    safe_lock = _require_contained_path(lock_path, ROOT_DIR)
+    assert_no_symlink_in_chain(safe_lock, ROOT_DIR)
+    deadline = time.monotonic() + SEQUENCE_LOCK_TIMEOUT_SEC
+
+    # Step 2: Spin with jittered 10-50ms sleeps until exclusive lockfile is created.
+    while True:
+        assert_no_symlink_in_chain(safe_lock, ROOT_DIR)
+        try:
+            fd = os.open(
+                str(safe_lock),
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY,
+                0o600,
+            )
+            try:
+                # Write diagnostic PID/timestamp and close immediately for Windows unlink safety.
+                payload = f"pid={os.getpid()} ts={utc_iso()}\n".encode("utf-8")
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            return
+        except FileExistsError:
+            # Step 3: Check whether the existing lockfile is stale (> 30s old) and reap it.
+            try:
+                if safe_lock.exists() and not safe_lock.is_symlink():
+                    age = time.time() - safe_lock.stat().st_mtime
+                    if age > SEQUENCE_LOCK_STALE_SEC:
+                        safe_lock.unlink(missing_ok=True)
+                        continue
+            except OSError:
+                pass
+            # Step 4: Fail closed if timeout elapsed; otherwise back off with jitter.
+            if time.monotonic() >= deadline:
+                raise SystemExit(
+                    f"Error: timed out waiting for sequence lock on namespace '{namespace}'."
+                )
+            time.sleep(random.uniform(0.01, 0.05))
+
+
+def _release_sequence_lock(lock_path: Path) -> None:
+    """Release a sequence lockfile safely without following symlinks.
+
+    Args:
+        lock_path: Path to the namespace lockfile inside ROOT_DIR.
+    """
+    try:
+        safe_lock = _require_contained_path(lock_path, ROOT_DIR)
+        if not safe_lock.is_symlink():
+            safe_lock.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def allocate_next_sequence(
+    namespace: str,
+    seat_id: str,
+    width: Optional[int] = None,
+    start: Optional[int] = None,
+    reason: str = "",
+) -> Dict[str, Any]:
+    """Atomically allocate the next monotonic integer in a named sequence.
+
+    Serializes concurrent callers via an exclusive lockfile in comms/sequences/,
+    persists updated state with atomic_write_json(), and retains the last 50
+    allocation audit entries.
+
+    Args:
+        namespace: Raw sequence namespace string (validated via sanitize_slug).
+        seat_id: Verified caller seat identifier.
+        width: Optional zero-padding width in [0..16]; inherits prior width if None.
+        start: Optional minimum starting integer (>= 0) for the allocation.
+        reason: Optional sanitized reason string recorded in allocation history.
+
+    Returns:
+        Dict[str, Any]: Allocation record with namespace, value, formatted, width,
+            seat_id, and allocated_at.
+    """
+    # Step 1: Validate namespace, width, and start bounds before touching disk.
+    clean_ns = sanitize_slug(namespace, "sequence namespace")
+    if width is not None and not (0 <= int(width) <= MAX_SEQUENCE_WIDTH):
+        raise SystemExit(
+            f"Error: --width must be between 0 and {MAX_SEQUENCE_WIDTH} (got {width})."
+        )
+    if start is not None and int(start) < 0:
+        raise SystemExit(f"Error: --start must be >= 0 (got {start}).")
+
+    # Step 2: Prepare and validate comms/sequences/, lockfile, and sequence JSON paths.
+    seq_dir = _sequences_dir()
+    seq_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = _require_contained_path(seq_dir / f".{clean_ns}.lock", ROOT_DIR)
+    seq_path = _require_contained_path(seq_dir / f"{clean_ns}.json", ROOT_DIR)
+    assert_no_symlink_in_chain(lock_path, ROOT_DIR)
+    assert_no_symlink_in_chain(seq_path, ROOT_DIR)
+
+    # Step 3: Acquire exclusive lockfile, compute monotonic value, and persist atomically.
+    _acquire_sequence_lock(lock_path, clean_ns)
+    try:
+        assert_no_symlink_in_chain(seq_path, ROOT_DIR)
+        existing = read_json_safe(seq_path)
+        if isinstance(existing, dict) and isinstance(existing.get("value"), int):
+            current_val = int(existing["value"])
+            next_val = max(current_val + 1, int(start)) if start is not None else current_val + 1
+            effective_width = (
+                int(width)
+                if width is not None
+                else max(0, min(MAX_SEQUENCE_WIDTH, int(existing.get("width", 0))))
+            )
+            raw_allocs = existing.get("allocations")
+            allocations = (
+                [a for a in raw_allocs if isinstance(a, dict)]
+                if isinstance(raw_allocs, list)
+                else []
+            )
+        else:
+            next_val = int(start) if start is not None else 1
+            effective_width = int(width) if width is not None else 0
+            allocations = []
+
+        # Step 4: Format value, append history (capped at last 50), and save atomically.
+        formatted = str(next_val).zfill(effective_width) if effective_width > 0 else str(next_val)
+        now_iso = utc_iso()
+        alloc_entry: Dict[str, Any] = {
+            "value": next_val,
+            "formatted": formatted,
+            "seat_id": seat_id,
+            "allocated_at": now_iso,
+            "reason": reason,
+        }
+        allocations.append(alloc_entry)
+        allocations = allocations[-MAX_SEQUENCE_ALLOCATIONS_HISTORY:]
+
+        payload: Dict[str, Any] = {
+            "namespace": clean_ns,
+            "value": next_val,
+            "width": effective_width,
+            "updated_at": now_iso,
+            "last_seat": seat_id,
+            "allocations": allocations,
+        }
+        atomic_write_json(seq_path, payload)
+        return {
+            "namespace": clean_ns,
+            "value": next_val,
+            "formatted": formatted,
+            "width": effective_width,
+            "seat_id": seat_id,
+            "allocated_at": now_iso,
+        }
+    finally:
+        # Step 5: Always release the exclusive lockfile even on error.
+        _release_sequence_lock(lock_path)
+
+
 def reap_idle_seats(timeout_minutes: Optional[int] = None) -> List[str]:
     """Force-release any active seat inactive for >= 2 hours (120 minutes) and clear claims.
 
@@ -1154,6 +1498,10 @@ def reap_idle_seats(timeout_minutes: Optional[int] = None) -> List[str]:
             SEATS_DIR / seat_id / "claims.json",
             {"seat_id": seat_id, "claims": []},
         )
+        # Clear non-file resource reservations held by the reaped idle seat.
+        res_path = _require_contained_path(SEATS_DIR / seat_id / "resources.json", ROOT_DIR)
+        assert_no_symlink_in_chain(res_path, ROOT_DIR)
+        atomic_write_json(res_path, {"seat_id": seat_id, "resources": []})
         reaped.append(seat_id)
     return reaped
 
@@ -1296,8 +1644,11 @@ def cmd_leave(args: argparse.Namespace) -> int:
     presence["last_seen"] = utc_iso()
     atomic_write_json(SEATS_DIR / seat_id / "presence.json", presence)
 
-    # Step 2: Clear this seat's claims so other Magi are never blocked.
+    # Step 2: Clear this seat's claims and resource reservations so other Magi are never blocked.
     atomic_write_json(SEATS_DIR / seat_id / "claims.json", {"seat_id": seat_id, "claims": []})
+    res_path = _require_contained_path(SEATS_DIR / seat_id / "resources.json", ROOT_DIR)
+    assert_no_symlink_in_chain(res_path, ROOT_DIR)
+    atomic_write_json(res_path, {"seat_id": seat_id, "resources": []})
 
     # Step 3: Remove .magi_local/current_seat.json if it points to the leaving seat.
     pointer_path = local_seat_pointer()
@@ -1864,6 +2215,368 @@ def cmd_unclaim(args: argparse.Namespace) -> int:
     atomic_write_json(claims_path, {"seat_id": seat_id, "claims": remaining})
     touch_seat_heartbeat(seat_id, presence)
     print(f"Released claim on '{target}' for {seat_id}.")
+    return 0
+
+
+def cmd_reserve(args: argparse.Namespace) -> int:
+    """Reserve one or more shared non-file resources in THIS seat's resources.json.
+
+    Coordinates logical resources that Git worktrees cannot isolate (localhost
+    ports, migration IDs, test DBs, staging environments). Fails closed with
+    exit code 1 if any requested key is already held by another active seat.
+    Does not require a plans/<chunk>.md file.
+
+    Args:
+        args: Parsed CLI arguments (keys, ttl, reason, chunk, seat, json).
+
+    Returns:
+        int: 0 on success, 1 on cross-seat resource collision.
+    """
+    # Step 1: Verify layout, STOP brake, and local seat ownership.
+    ensure_layout()
+    check_stop_brake()
+    config = load_config()
+    seat_id, token = resolve_local_seat(args.seat)
+    presence = verify_seat_ownership(seat_id, token)
+
+    # Step 2: Validate TTL bounds [1..1440], optional chunk slug, and resource keys.
+    if args.ttl is not None:
+        ttl_minutes = int(args.ttl)
+    else:
+        ttl_minutes = int(config.get("default_claim_ttl_minutes", 60))
+    if not (MIN_CLAIM_TTL_MINUTES <= ttl_minutes <= MAX_CLAIM_TTL_MINUTES):
+        raise SystemExit(
+            f"Error: --ttl must be between {MIN_CLAIM_TTL_MINUTES} and "
+            f"{MAX_CLAIM_TTL_MINUTES} minutes (got {ttl_minutes})."
+        )
+    chunk_id = sanitize_slug(args.chunk, "chunk id") if args.chunk else ""
+    clean_reason = sanitize_display_text(args.reason or "", max_chars=256).strip()
+    normalized_keys = list(dict.fromkeys(normalize_resource_key(k) for k in args.keys))
+
+    # Step 3: Check for exact-key collisions against all other non-stale active seats.
+    other_resources = [r for r in collect_active_resources() if r["seat_id"] != seat_id]
+    collisions: List[Tuple[str, Dict[str, Any]]] = []
+    for req_key in normalized_keys:
+        for existing in other_resources:
+            if str(existing.get("key", "")).strip().lower() == req_key:
+                collisions.append((req_key, existing))
+
+    if collisions:
+        if getattr(args, "json", False):
+            report = {
+                "ok": False,
+                "seat_id": seat_id,
+                "collisions": [
+                    {
+                        "key": req_key,
+                        "owner_seat": str(existing.get("seat_id", "?")),
+                        "reason": str(existing.get("reason", "")),
+                        "expires_at": str(existing.get("expires_at", "?")),
+                    }
+                    for req_key, existing in collisions
+                ],
+            }
+            print(json.dumps(report, indent=2))
+            return 1
+        print("RESERVE REFUSED -- Resource(s) already reserved by another active Magi:")
+        for req_key, existing in collisions:
+            safe_key = sanitize_display_text(req_key)
+            safe_owner = sanitize_display_text(existing.get("seat_id", "?"))
+            safe_reason = sanitize_display_text(existing.get("reason", ""))
+            safe_exp = sanitize_display_text(existing.get("expires_at", "?"))
+            print(
+                f"  - '{safe_key}' held by {safe_owner} "
+                f"(reason='{safe_reason}', expires={safe_exp})"
+            )
+        return 1
+
+    # Step 4: Record reservations in THIS seat's resources.json and refresh heartbeat.
+    created = _record_seat_resources(
+        seat_id=seat_id,
+        presence=presence,
+        keys=normalized_keys,
+        ttl_minutes=ttl_minutes,
+        reason=clean_reason,
+        chunk=chunk_id,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps({"ok": True, "seat_id": seat_id, "reserved": created}, indent=2))
+        return 0
+    print(f"Seat {seat_id} reserved {len(normalized_keys)} resource(s) (TTL {ttl_minutes}m):")
+    for key in normalized_keys:
+        print(f"  - {key}")
+    return 0
+
+
+def cmd_unreserve(args: argparse.Namespace) -> int:
+    """Release a specific resource reservation or all reservations held by this seat.
+
+    Args:
+        args: Parsed CLI arguments (key, all, seat).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    # Step 1: Verify layout and local seat ownership.
+    ensure_layout()
+    seat_id, token = resolve_local_seat(args.seat)
+    presence = verify_seat_ownership(seat_id, token)
+
+    # Step 2: Validate resources.json path before writing.
+    res_path = _require_contained_path(SEATS_DIR / seat_id / "resources.json", ROOT_DIR)
+    assert_no_symlink_in_chain(res_path, ROOT_DIR)
+    if args.all:
+        atomic_write_json(res_path, {"seat_id": seat_id, "resources": []})
+        touch_seat_heartbeat(seat_id, presence)
+        print(f"Released all resource reservations for {seat_id}.")
+        return 0
+
+    # Step 3: Require --key when --all is not passed and remove matching key.
+    if not args.key:
+        raise SystemExit("Error: specify --key <resource> or --all.")
+    target = normalize_resource_key(args.key)
+    current = read_json_safe(res_path)
+    raw_items = current.get("resources") if isinstance(current, dict) else []
+    items = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
+    remaining = [r for r in items if str(r.get("key", "")).strip().lower() != target]
+    atomic_write_json(res_path, {"seat_id": seat_id, "resources": remaining})
+    touch_seat_heartbeat(seat_id, presence)
+    print(f"Released resource '{target}' for {seat_id}.")
+    return 0
+
+
+def cmd_resources(args: argparse.Namespace) -> int:
+    """List all active non-file resource reservations across non-stale seats.
+
+    Read-only command: never mutates peer seat files on disk.
+
+    Args:
+        args: Parsed CLI arguments (prefix, json).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    # Step 1: Collect active reservations across all non-stale unblocked seats.
+    ensure_layout()
+    active = collect_active_resources()
+    # Step 2: Apply optional case-insensitive prefix filter (e.g. 'port:').
+    if args.prefix:
+        prefix = str(args.prefix).strip().lower()
+        active = [
+            item
+            for item in active
+            if str(item.get("key", "")).strip().lower().startswith(prefix)
+        ]
+    # Step 3: Render JSON or sanitized human-readable table.
+    if args.json:
+        print(json.dumps(active, indent=2))
+        return 0
+    if not active:
+        print("No active resource reservations in the room.")
+        return 0
+    print(f"Active resource reservations ({len(active)}):")
+    for item in active:
+        safe_key = sanitize_display_text(item.get("key", "?"))
+        safe_seat = sanitize_display_text(item.get("seat_id", "?"))
+        safe_reason = sanitize_display_text(item.get("reason", ""))
+        safe_exp = sanitize_display_text(item.get("expires_at", "?"))
+        print(
+            f"  - {safe_key:<28} seat={safe_seat:<14} "
+            f"expires={safe_exp}  reason={safe_reason}"
+        )
+    return 0
+
+
+def cmd_seq_next(args: argparse.Namespace) -> int:
+    """Atomically allocate the next monotonic number in a sequence namespace.
+
+    Optionally reserves '<namespace>:<formatted>' in the caller's resources.json
+    when --reserve is provided.
+
+    Args:
+        args: Parsed CLI arguments (namespace, width, start, reserve, ttl, reason, seat, json).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    # Step 1: Verify layout, STOP brake, and local seat ownership.
+    ensure_layout()
+    check_stop_brake()
+    config = load_config()
+    seat_id, token = resolve_local_seat(args.seat)
+    presence = verify_seat_ownership(seat_id, token)
+
+    # Step 2: Validate optional --ttl before allocating so invalid TTL never burns a number.
+    ttl_minutes = (
+        int(args.ttl)
+        if args.ttl is not None
+        else int(config.get("default_claim_ttl_minutes", 60))
+    )
+    if args.reserve and not (MIN_CLAIM_TTL_MINUTES <= ttl_minutes <= MAX_CLAIM_TTL_MINUTES):
+        raise SystemExit(
+            f"Error: --ttl must be between {MIN_CLAIM_TTL_MINUTES} and "
+            f"{MAX_CLAIM_TTL_MINUTES} minutes (got {ttl_minutes})."
+        )
+    clean_reason = sanitize_display_text(args.reason or "", max_chars=256).strip()
+
+    # Step 3: Allocate the next monotonic value under an exclusive namespace lock.
+    alloc = allocate_next_sequence(
+        namespace=args.namespace,
+        seat_id=seat_id,
+        width=args.width,
+        start=args.start,
+        reason=clean_reason,
+    )
+
+    # Step 4: Optionally reserve '<namespace>:<formatted>' in this seat's resources.json.
+    reserved_key: Optional[str] = None
+    if args.reserve:
+        reserved_key = normalize_resource_key(f"{alloc['namespace']}:{alloc['formatted']}")
+        _record_seat_resources(
+            seat_id=seat_id,
+            presence=presence,
+            keys=[reserved_key],
+            ttl_minutes=ttl_minutes,
+            reason=clean_reason or f"seq:{alloc['namespace']}",
+        )
+    else:
+        touch_seat_heartbeat(seat_id, presence)
+
+    # Step 5: Emit JSON or concise human-readable allocation summary.
+    result = dict(alloc)
+    result["reserved_key"] = reserved_key
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2))
+        return 0
+    suffix = f" [reserved {reserved_key}]" if reserved_key else ""
+    print(f"Allocated {alloc['namespace']}: {alloc['formatted']} (seat={seat_id}){suffix}")
+    return 0
+
+
+def cmd_seq_peek(args: argparse.Namespace) -> int:
+    """Inspect a sequence namespace without incrementing or mutating disk.
+
+    Args:
+        args: Parsed CLI arguments (namespace, width, json).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    # Step 1: Validate namespace and sequence file path for containment.
+    ensure_layout()
+    clean_ns = sanitize_slug(args.namespace, "sequence namespace")
+    if args.width is not None and not (0 <= int(args.width) <= MAX_SEQUENCE_WIDTH):
+        raise SystemExit(
+            f"Error: --width must be between 0 and {MAX_SEQUENCE_WIDTH} (got {args.width})."
+        )
+    seq_dir = _sequences_dir()
+    seq_path = _require_contained_path(seq_dir / f"{clean_ns}.json", ROOT_DIR)
+    assert_no_symlink_in_chain(seq_path, ROOT_DIR)
+
+    # Step 2: Read sequence state safely without mutating disk.
+    data = read_json_safe(seq_path)
+    if isinstance(data, dict) and isinstance(data.get("value"), int):
+        exists = True
+        current_val = int(data["value"])
+        next_val = current_val + 1
+        width = (
+            int(args.width)
+            if args.width is not None
+            else max(0, min(MAX_SEQUENCE_WIDTH, int(data.get("width", 0))))
+        )
+        updated_at = str(data.get("updated_at", ""))
+        last_seat = str(data.get("last_seat", ""))
+    else:
+        exists = False
+        current_val = 0
+        next_val = 1
+        width = int(args.width) if args.width is not None else 0
+        updated_at = ""
+        last_seat = ""
+
+    # Step 3: Format current and next values and print JSON or text summary.
+    fmt_cur = str(current_val).zfill(width) if width > 0 else str(current_val)
+    fmt_next = str(next_val).zfill(width) if width > 0 else str(next_val)
+    info = {
+        "namespace": clean_ns,
+        "exists": exists,
+        "value": current_val,
+        "next_value": next_val,
+        "formatted": fmt_cur,
+        "next_formatted": fmt_next,
+        "width": width,
+        "updated_at": updated_at,
+        "last_seat": last_seat,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(info, indent=2))
+        return 0
+    if not exists:
+        print(f"Sequence '{clean_ns}' has no allocations yet (next={fmt_next}).")
+        return 0
+    safe_seat = sanitize_display_text(last_seat)
+    print(
+        f"Sequence '{clean_ns}': current={fmt_cur} next={fmt_next} "
+        f"(last_seat={safe_seat}, updated={sanitize_display_text(updated_at)})"
+    )
+    return 0
+
+
+def cmd_seq_list(args: argparse.Namespace) -> int:
+    """List all allocated sequence namespaces without mutating disk.
+
+    Args:
+        args: Parsed CLI arguments (json).
+
+    Returns:
+        int: Process exit code (0 on success).
+    """
+    # Step 1: Resolve comms/sequences/ safely; return empty if not created yet.
+    ensure_layout()
+    seq_dir = _sequences_dir()
+    items: List[Dict[str, Any]] = []
+    if seq_dir.exists() and seq_dir.is_dir():
+        for entry in sorted(seq_dir.iterdir(), key=lambda p: p.name):
+            # Skip lockfiles (leading dot), non-JSON files, and symlinks.
+            if entry.name.startswith(".") or entry.suffix != ".json" or entry.is_symlink():
+                continue
+            safe_entry = _require_contained_path(entry, ROOT_DIR)
+            data = read_json_safe(safe_entry)
+            if not isinstance(data, dict) or not isinstance(data.get("value"), int):
+                continue
+            ns = str(data.get("namespace") or entry.stem)
+            val = int(data["value"])
+            width = max(0, min(MAX_SEQUENCE_WIDTH, int(data.get("width", 0))))
+            fmt_cur = str(val).zfill(width) if width > 0 else str(val)
+            fmt_next = str(val + 1).zfill(width) if width > 0 else str(val + 1)
+            items.append(
+                {
+                    "namespace": ns,
+                    "value": val,
+                    "next_value": val + 1,
+                    "formatted": fmt_cur,
+                    "next_formatted": fmt_next,
+                    "width": width,
+                    "updated_at": str(data.get("updated_at", "")),
+                    "last_seat": str(data.get("last_seat", "")),
+                }
+            )
+
+    # Step 2: Render JSON or sanitized human-readable listing.
+    if getattr(args, "json", False):
+        print(json.dumps(items, indent=2))
+        return 0
+    if not items:
+        print("No sequences allocated yet.")
+        return 0
+    print(f"Allocated sequences ({len(items)}):")
+    for item in items:
+        safe_ns = sanitize_display_text(item["namespace"])
+        safe_seat = sanitize_display_text(item["last_seat"])
+        print(
+            f"  - {safe_ns:<24} current={item['formatted']:<10} "
+            f"next={item['next_formatted']:<10} last_seat={safe_seat}"
+        )
     return 0
 
 
@@ -2686,6 +3399,24 @@ def cmd_doctor(args: argparse.Namespace) -> int:
                     f"vs {safe_sb} ({safe_pb})"
                 )
 
+    # Step 2b: Pairwise-compare active non-file resource reservations across distinct seats.
+    active_resources = collect_active_resources()
+    for idx, res_a in enumerate(active_resources):
+        for res_b in active_resources[idx + 1 :]:
+            if (
+                res_a["seat_id"] != res_b["seat_id"]
+                and str(res_a.get("key", "")).strip().lower()
+                == str(res_b.get("key", "")).strip().lower()
+            ):
+                safe_sa = sanitize_display_text(res_a.get("seat_id", "?"))
+                safe_ka = sanitize_display_text(res_a.get("key", "?"))
+                safe_sb = sanitize_display_text(res_b.get("seat_id", "?"))
+                safe_kb = sanitize_display_text(res_b.get("key", "?"))
+                issues.append(
+                    f"Resource collision: {safe_sa} ({safe_ka}) "
+                    f"vs {safe_sb} ({safe_kb})"
+                )
+
     # Step 3: Tally non-stale active seats and report overall room health.
     seats = iter_all_seats()
     active_seats = sum(
@@ -2698,12 +3429,16 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             "healthy": not issues,
             "active_seats": active_seats,
             "active_claims": len(active),
+            "active_resources": len(active_resources),
             "stop_active": STOP_FILE.exists(),
             "issues": issues,
         }
         print(json.dumps(report, indent=2))
         return 1 if issues else 0
-    print(f"MAGI_1 Doctor: {active_seats} active seat(s), {len(active)} active claim(s).")
+    print(
+        f"MAGI_1 Doctor: {active_seats} active seat(s), "
+        f"{len(active)} active claim(s), {len(active_resources)} active resource(s)."
+    )
     if issues:
         for item in issues:
             print(f"  [WARN] {item}")
@@ -2791,6 +3526,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_unclaim.add_argument("--all", action="store_true", help="Release all claims")
     p_unclaim.add_argument("--seat", default=None, help="Seat ID")
     p_unclaim.set_defaults(func=cmd_unclaim)
+
+    p_reserve = sub.add_parser(
+        "reserve",
+        help="Reserve shared non-file resources (ports, migrations, test DBs, flags).",
+    )
+    p_reserve.add_argument("keys", nargs="+", help="Resource key(s) (e.g. port:5432 migration:0042)")
+    p_reserve.add_argument("--ttl", type=int, default=None, help="Reservation lease in minutes (1-1440)")
+    p_reserve.add_argument("--reason", default="", help="Short reason for reserving these resources")
+    p_reserve.add_argument("--chunk", default="", help="Optional chunk slug for attribution")
+    p_reserve.add_argument("--seat", default=None, help="Seat ID")
+    p_reserve.add_argument("--json", action="store_true", help="Output JSON")
+    p_reserve.set_defaults(func=cmd_reserve)
+
+    p_unreserve = sub.add_parser("unreserve", help="Release non-file resource reservations held by your seat.")
+    p_unreserve.add_argument("--key", default="", help="Specific resource key to release")
+    p_unreserve.add_argument("--all", action="store_true", help="Release all resource reservations")
+    p_unreserve.add_argument("--seat", default=None, help="Seat ID")
+    p_unreserve.set_defaults(func=cmd_unreserve)
+
+    p_resources = sub.add_parser("resources", help="List all active non-file resource reservations.")
+    p_resources.add_argument("--prefix", default="", help="Optional key prefix filter (e.g. port:)")
+    p_resources.add_argument("--json", action="store_true", help="Output JSON")
+    p_resources.set_defaults(func=cmd_resources)
+
+    p_seq = sub.add_parser("seq", help="Atomic monotonic sequence allocator (migrations, schema IDs, etc.).")
+    seq_sub = p_seq.add_subparsers(dest="seq_cmd", required=True)
+
+    p_seq_next = seq_sub.add_parser("next", help="Atomically allocate the next monotonic sequence number.")
+    p_seq_next.add_argument("namespace", help="Sequence namespace slug (e.g. migrations)")
+    p_seq_next.add_argument("--width", type=int, default=None, help="Zero-padding width (0-16, e.g. 4 -> 0001)")
+    p_seq_next.add_argument("--start", type=int, default=None, help="Optional starting integer (>= 0)")
+    p_seq_next.add_argument("--reserve", action="store_true", help="Also reserve <namespace>:<formatted> in resources.json")
+    p_seq_next.add_argument("--ttl", type=int, default=None, help="Reservation TTL in minutes (1-1440, with --reserve)")
+    p_seq_next.add_argument("--reason", default="", help="Optional reason recorded in sequence & reservation")
+    p_seq_next.add_argument("--seat", default=None, help="Seat ID")
+    p_seq_next.add_argument("--json", action="store_true", help="Output JSON")
+    p_seq_next.set_defaults(func=cmd_seq_next)
+
+    p_seq_peek = seq_sub.add_parser("peek", help="Inspect current and next sequence values without incrementing.")
+    p_seq_peek.add_argument("namespace", help="Sequence namespace slug")
+    p_seq_peek.add_argument("--width", type=int, default=None, help="Optional display width override (0-16)")
+    p_seq_peek.add_argument("--json", action="store_true", help="Output JSON")
+    p_seq_peek.set_defaults(func=cmd_seq_peek)
+
+    p_seq_list = seq_sub.add_parser("list", help="List all allocated sequence namespaces.")
+    p_seq_list.add_argument("--json", action="store_true", help="Output JSON")
+    p_seq_list.set_defaults(func=cmd_seq_list)
 
     p_cand = sub.add_parser("candidate", help="Copy a claimed file to candidates/ for safe close work.")
     p_cand.add_argument("chunk_id", help="Chunk ID for this candidate")
