@@ -66,6 +66,49 @@ class TestWorktreeContractGate(unittest.TestCase):
             self.assertTrue(any("missing required args ['amount_cents']" in v for v in violations))
             self.assertTrue(any("missing class 'Invoice'" in v for v in violations))
 
+    def test_schema_compatibility_allows_additive_and_catches_breaking_evolution(self) -> None:
+        """Backward-compatibility check allows optional additions and flags breaking changes."""
+        baseline = {
+            "domain_events": [
+                {
+                    "name": "PaymentCharged",
+                    "version": "1.0",
+                    "required_fields": ["account_id", "amount_cents"],
+                    "field_types": {"account_id": "str", "amount_cents": "int"},
+                }
+            ]
+        }
+        # Safe additive optional field on same major version must pass.
+        safe_cand = {
+            "domain_events": [
+                {
+                    "name": "PaymentCharged",
+                    "version": "1.1",
+                    "required_fields": ["account_id", "amount_cents"],
+                    "optional_fields": ["currency"],
+                    "field_types": {"account_id": "str", "amount_cents": "int", "currency": "str"},
+                }
+            ]
+        }
+        self.assertEqual(wg.verify_schema_compatibility(baseline, safe_cand), [])
+
+        # Removing required field + changing type without major bump must fail.
+        broken_cand = {
+            "domain_events": [
+                {
+                    "name": "PaymentCharged",
+                    "version": "1.2",
+                    "required_fields": ["account_id", "new_req"],
+                    "field_types": {"account_id": "int"},
+                }
+            ]
+        }
+        violations = wg.verify_schema_compatibility(baseline, broken_cand)
+        self.assertEqual(len(violations), 3)
+        self.assertTrue(any("removed required field(s) ['amount_cents']" in v for v in violations))
+        self.assertTrue(any("added required field(s) ['new_req']" in v for v in violations))
+        self.assertTrue(any("changed type from 'str' to 'int'" in v for v in violations))
+
 
 if __name__ == "__main__":
     unittest.main()

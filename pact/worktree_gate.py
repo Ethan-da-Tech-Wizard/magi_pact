@@ -179,6 +179,78 @@ def verify_interface_contracts(
     return violations
 
 
+def _major_version(version_str: str) -> str:
+    """Extract the major version token (e.g. '1.2' -> '1', 'v2.0' -> '2')."""
+    cleaned = version_str.strip().lstrip("vV")
+    return cleaned.split(".")[0] if cleaned else ""
+
+
+def verify_schema_compatibility(
+    baseline_manifest: dict[str, Any],
+    candidate_manifest: dict[str, Any],
+) -> list[str]:
+    """
+    Validate backward-compatibility of versioned ``domain_events`` between a
+    baseline contract manifest and a candidate manifest (inspired by DEV.to DDD
+    community feedback).
+
+    Rules enforced when major version is unchanged:
+      - Deleting an existing domain event is a breaking change.
+      - Removing any existing ``required_fields`` entry is a breaking change.
+      - Adding a NEW ``required_fields`` entry without bumping major version is breaking.
+      - Changing an existing field's type in ``field_types`` is a breaking change.
+      - Adding new ``optional_fields`` on the same major version is ALLOWED.
+    """
+    violations: list[str] = []
+    base_events = {
+        str(ev.get("name") or "").strip(): ev
+        for ev in (baseline_manifest.get("domain_events") or [])
+        if str(ev.get("name") or "").strip()
+    }
+    cand_events = {
+        str(ev.get("name") or "").strip(): ev
+        for ev in (candidate_manifest.get("domain_events") or [])
+        if str(ev.get("name") or "").strip()
+    }
+
+    for name, base_ev in base_events.items():
+        if name not in cand_events:
+            violations.append(f"Schema compatibility broken: domain event '{name}' was removed.")
+            continue
+
+        cand_ev = cand_events[name]
+        base_ver = str(base_ev.get("version") or "").strip()
+        cand_ver = str(cand_ev.get("version") or "").strip()
+        # A major version bump explicitly signals an intentional breaking contract.
+        if _major_version(base_ver) != _major_version(cand_ver):
+            continue
+
+        base_req = set(base_ev.get("required_fields") or [])
+        cand_req = set(cand_ev.get("required_fields") or [])
+        removed = sorted(base_req - cand_req)
+        added = sorted(cand_req - base_req)
+        if removed:
+            violations.append(
+                f"Schema compatibility broken ({name} v{cand_ver}): removed required field(s) {removed}."
+            )
+        if added:
+            violations.append(
+                f"Schema compatibility broken ({name} v{cand_ver}): added required field(s) {added} "
+                f"without a major version bump."
+            )
+
+        base_types = base_ev.get("field_types") or {}
+        cand_types = cand_ev.get("field_types") or {}
+        for field, old_type in base_types.items():
+            if field in cand_types and cand_types[field] != old_type:
+                violations.append(
+                    f"Schema compatibility broken ({name} v{cand_ver}): field '{field}' changed type "
+                    f"from '{old_type}' to '{cand_types[field]}'."
+                )
+
+    return violations
+
+
 # ------------------------------------------------------------------------------
 # Unified Worktree Gate Evaluator & CLI
 # ------------------------------------------------------------------------------
@@ -189,8 +261,9 @@ def evaluate_worktree_gate(
     allowed_prefixes: Sequence[str] = (),
     contract_manifest: dict[str, Any] | None = None,
     base_ref: str = "HEAD",
+    baseline_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run scope + versioned contract checks and emit a structured JSON receipt."""
+    """Run scope + versioned contract + schema compatibility checks and emit a JSON receipt."""
     changed = list_changed_files(repo_root, base_ref=base_ref)
     scope_violations = check_worktree_scope(changed, allowed_prefixes)
     contract_violations = (
@@ -198,7 +271,12 @@ def evaluate_worktree_gate(
         if contract_manifest is not None
         else []
     )
-    all_ok = not scope_violations and not contract_violations
+    schema_violations = (
+        verify_schema_compatibility(baseline_manifest, contract_manifest)
+        if baseline_manifest is not None and contract_manifest is not None
+        else []
+    )
+    all_ok = not scope_violations and not contract_violations and not schema_violations
     return {
         "schema": RECEIPT_SCHEMA,
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -206,6 +284,7 @@ def evaluate_worktree_gate(
         "changed_files": changed,
         "scope_violations": scope_violations,
         "contract_violations": contract_violations,
+        "schema_violations": schema_violations,
         "verdict": "PASS" if all_ok else "FAIL",
     }
 
@@ -219,6 +298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--repo", default=".", help="Path to git worktree root.")
     parser.add_argument("--allow", action="append", default=[], help="Allowed DDD path prefix (repeatable).")
     parser.add_argument("--contracts", help="Optional JSON file declaring versioned interface contracts.")
+    parser.add_argument("--baseline-contracts", help="Optional baseline JSON manifest for schema compatibility checks.")
     parser.add_argument("--base", default="HEAD", help="Git ref to diff against (default: HEAD).")
     args = parser.parse_args(argv)
 
@@ -227,11 +307,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.contracts
         else None
     )
+    baseline = (
+        json.loads(Path(args.baseline_contracts).read_text(encoding="utf-8"))
+        if args.baseline_contracts
+        else None
+    )
     receipt = evaluate_worktree_gate(
         repo_root=Path(args.repo),
         allowed_prefixes=args.allow,
         contract_manifest=manifest,
         base_ref=args.base,
+        baseline_manifest=baseline,
     )
     print(json.dumps(receipt, indent=2))
     return 0 if receipt["verdict"] == "PASS" else 1
