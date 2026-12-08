@@ -223,9 +223,10 @@ def build_repo_map_pack(
     Build a strict Two-Tier Context Pack (Tier A Repo-Map + Tier B Focused Symbol Slice)
     capped to ``max_tokens`` and measure exact raw-vs-packed token savings.
     """
+    resolved_root = root.resolve()
     query_tokens = [tok for tok in re.findall(r"[a-zA-Z0-9_]{3,}", query.lower())]
     priority_terms = list(target_files or []) + query_tokens
-    py_files = discover_python_files(root, scope=scope, max_files=max_files, priority_terms=priority_terms)
+    py_files = discover_python_files(resolved_root, scope=scope, max_files=max_files, priority_terms=priority_terms)
     if not py_files:
         return {
             "files_scanned": 0,
@@ -242,7 +243,7 @@ def build_repo_map_pack(
     meta_by_rel: dict[str, dict[str, object]] = {}
 
     for path in py_files:
-        rel = str(path.relative_to(root))
+        rel = path.resolve().relative_to(resolved_root).as_posix()
         rel_map[rel] = path
         stem_to_rel[path.stem].append(rel)
         meta_by_rel[rel] = extract_ast_metadata(path)
