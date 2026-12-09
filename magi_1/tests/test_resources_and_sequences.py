@@ -496,6 +496,88 @@ class TestResourcesAndSequences(unittest.TestCase):
         self.assertEqual(seq_data["value"], 8)
         self.assertEqual(len(seq_data["allocations"]), 8)
 
+    def test_local_host_scope_pool_any_and_lease_auto_release(self) -> None:
+        """Verify --local per-machine isolation, --any pool checkout, and lease auto-release."""
+        # Step 1: Seat two homies on 'archbox' and one homie on 'macbook-air'.
+        rc1, out1 = self._run_cli(["sit", "--user", "alice", "--cli", "claude", "--host", "archbox", "--json"])
+        self.assertEqual(rc1, 0)
+        seat_a = json.loads(out1)["seat_id"]
+
+        # Seat second worker on the exact same machine to verify per-machine contention.
+        rc2, out2 = self._run_cli(["sit", "--user", "bob", "--cli", "codex", "--host", "archbox", "--json"])
+        self.assertEqual(rc2, 0)
+        seat_b = json.loads(out2)["seat_id"]
+
+        # Seat third worker on a separate machine to verify cross-host isolation.
+        rc3, out3 = self._run_cli(["sit", "--user", "carol", "--cli", "gemini", "--host", "macbook-air", "--json"])
+        self.assertEqual(rc3, 0)
+        seat_c = json.loads(out3)["seat_id"]
+
+        # Step 2: Seat A reserves the local DB stack on 'archbox' using --local scoping.
+        rc_r1, out_r1 = self._run_cli(["reserve", "--local", "db:local", "--seat", seat_a, "--json"])
+        self.assertEqual(rc_r1, 0)
+        self.assertEqual(json.loads(out_r1)["reserved"][0]["key"], "host:archbox:db:local")
+
+        # Seat B on the same host ('archbox') must be refused (one holder per machine).
+        rc_r2, _ = self._run_cli(["reserve", "--local", "db:local", "--seat", seat_b, "--json"])
+        self.assertEqual(rc_r2, 1)
+
+        # Seat C on 'macbook-air' must acquire its own local DB stack independently.
+        rc_r3, out_r3 = self._run_cli(["reserve", "--local", "db:local", "--seat", seat_c, "--json"])
+        self.assertEqual(rc_r3, 0)
+        self.assertEqual(json.loads(out_r3)["reserved"][0]["key"], "host:macbook-air:db:local")
+
+        # Step 3: Pool checkout (--any) assigns distinct booted emulators to Seat A and Seat B.
+        rc_p1, out_p1 = self._run_cli(
+            ["reserve", "--local", "--any", "emu:pixel-1", "emu:pixel-2", "--seat", seat_a, "--json"]
+        )
+        self.assertEqual(rc_p1, 0)
+        self.assertEqual(json.loads(out_p1)["reserved"][0]["key"], "host:archbox:emu:pixel-1")
+
+        # Seat B receives the second booted emulator from the pool automatically.
+        rc_p2, out_p2 = self._run_cli(
+            ["reserve", "--local", "--any", "emu:pixel-1", "emu:pixel-2", "--seat", seat_b, "--json"]
+        )
+        self.assertEqual(rc_p2, 0)
+        self.assertEqual(json.loads(out_p2)["reserved"][0]["key"], "host:archbox:emu:pixel-2")
+
+        # Release emu:pixel-1 via unreserve --local so lease can acquire it from the pool.
+        self.assertEqual(
+            self._run_cli(["unreserve", "--local", "--key", "emu:pixel-1", "--seat", seat_a])[0], 0
+        )
+
+        # Step 4: Lease acquires the free pool emulator, exports MAGI_LEASED_RESOURCE,
+        # propagates the child's non-zero exit code (9), and always releases the lease.
+        probe_out = self.root / "lease_probe.txt"
+        rc_lease, _ = self._run_cli(
+            [
+                "lease",
+                "--local",
+                "--any",
+                "--seat",
+                seat_a,
+                "emu:pixel-1",
+                "emu:pixel-2",
+                "--",
+                sys.executable,
+                "-c",
+                (
+                    "import os, pathlib, sys; "
+                    f"pathlib.Path({str(probe_out)!r}).write_text(os.environ['MAGI_LEASED_RESOURCE']); "
+                    "sys.exit(9)"
+                ),
+            ]
+        )
+        # Confirm child exit code propagation and exact leased device env var.
+        self.assertEqual(rc_lease, 9)
+        self.assertEqual(probe_out.read_text(encoding="utf-8"), "host:archbox:emu:pixel-1")
+
+        # Step 5: Verify emu:pixel-1 was auto-released while Seat A's db:local survived.
+        active_keys = {r["key"] for r in magi.collect_active_resources()}
+        self.assertNotIn("host:archbox:emu:pixel-1", active_keys)
+        self.assertIn("host:archbox:db:local", active_keys)
+        self.assertIn("host:archbox:emu:pixel-2", active_keys)
+
 
 if __name__ == "__main__":
     unittest.main()

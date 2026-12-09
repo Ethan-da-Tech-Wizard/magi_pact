@@ -264,6 +264,76 @@ def normalize_resource_key(raw: str) -> str:
     return key
 
 
+def scope_resource_key(raw: str, host_label: str, local: bool) -> str:
+    """Normalize a resource key and optionally scope it to a single host machine.
+
+    When ``local`` is True, prefixes the key with ``host:<host_slug>:`` (unless
+    already prefixed for that host) so machine-local resources such as a shared
+    local database stack or booted emulator/simulator enforce one holder per
+    machine without blocking seats on other machines.
+
+    Args:
+        raw: Raw user-supplied resource key string.
+        host_label: Host slug recorded in the active seat's presence.json.
+        local: Whether to scope the key to the calling seat's host machine.
+
+    Returns:
+        str: Validated global or host-scoped resource key.
+    """
+    # Step 1: Validate the base resource key before applying optional host scoping.
+    base_key = normalize_resource_key(raw)
+    if not local:
+        return base_key
+    # Step 2: Scrub the host label into a safe lowercase slug (fallback: workstation).
+    raw_host = str(host_label or "workstation").strip().lower()
+    host_slug = re.sub(r"[^a-z0-9_-]+", "-", raw_host).strip("-") or "workstation"
+    prefix = f"host:{host_slug}:"
+    if base_key.startswith(prefix):
+        return base_key
+    # Step 3: Re-validate the combined host-scoped key against SAFE_RESOURCE_KEY_RE.
+    return normalize_resource_key(f"{prefix}{base_key}")
+
+
+def _remove_seat_resources(
+    seat_id: str,
+    presence: Dict[str, Any],
+    keys: List[str],
+) -> List[str]:
+    """Remove specific resource keys from THIS seat's resources.json atomically.
+
+    Preserves any other active reservations held by the same seat and refreshes
+    the seat's presence heartbeat.
+
+    Args:
+        seat_id: Seat identifier (e.g., ``magi_01``).
+        presence: Verified presence.json dictionary for this seat.
+        keys: Normalized resource keys to release.
+
+    Returns:
+        List[str]: Keys that were actually removed from resources.json.
+    """
+    # Step 1: Validate resources.json containment and symlink safety.
+    res_path = _require_contained_path(SEATS_DIR / seat_id / "resources.json", ROOT_DIR)
+    assert_no_symlink_in_chain(res_path, ROOT_DIR)
+    target_set = {k.strip().lower() for k in keys if k}
+    # Step 2: Filter out only the targeted keys so unrelated reservations survive.
+    current = read_json_safe(res_path)
+    raw_items = current.get("resources") if isinstance(current, dict) else []
+    items = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
+    removed: List[str] = []
+    remaining: List[Dict[str, Any]] = []
+    for item in items:
+        item_key = str(item.get("key", "")).strip().lower()
+        if item_key in target_set:
+            removed.append(item_key)
+        else:
+            remaining.append(item)
+    # Step 3: Atomically persist updated resources.json and refresh heartbeat.
+    atomic_write_json(res_path, {"seat_id": seat_id, "resources": remaining})
+    touch_seat_heartbeat(seat_id, presence)
+    return removed
+
+
 def _sequences_dir() -> Path:
     """Return the validated directory for atomic monotonic sequence files.
 
@@ -2222,12 +2292,13 @@ def cmd_reserve(args: argparse.Namespace) -> int:
     """Reserve one or more shared non-file resources in THIS seat's resources.json.
 
     Coordinates logical resources that Git worktrees cannot isolate (localhost
-    ports, migration IDs, test DBs, staging environments). Fails closed with
-    exit code 1 if any requested key is already held by another active seat.
-    Does not require a plans/<chunk>.md file.
+    ports, migration IDs, test DBs, staging environments) as well as per-machine
+    exclusive devices (local DB stacks, booted emulators/simulators via
+    ``--local`` and ``--any``). Fails closed with exit code 1 if required key(s)
+    are already held by another active seat. Does not require a plans/<chunk>.md file.
 
     Args:
-        args: Parsed CLI arguments (keys, ttl, reason, chunk, seat, json).
+        args: Parsed CLI arguments (keys, ttl, reason, chunk, local, any, seat, json).
 
     Returns:
         int: 0 on success, 1 on cross-seat resource collision.
@@ -2251,15 +2322,37 @@ def cmd_reserve(args: argparse.Namespace) -> int:
         )
     chunk_id = sanitize_slug(args.chunk, "chunk id") if args.chunk else ""
     clean_reason = sanitize_display_text(args.reason or "", max_chars=256).strip()
-    normalized_keys = list(dict.fromkeys(normalize_resource_key(k) for k in args.keys))
+    local_scope = bool(getattr(args, "local", False))
+    any_pool = bool(getattr(args, "any", False))
+    host_label = str(presence.get("host", "workstation"))
+    normalized_keys = list(
+        dict.fromkeys(scope_resource_key(k, host_label, local_scope) for k in args.keys)
+    )
 
-    # Step 3: Check for exact-key collisions against all other non-stale active seats.
+    # Step 3: Check active reservations held by all other non-stale active seats.
     other_resources = [r for r in collect_active_resources() if r["seat_id"] != seat_id]
-    collisions: List[Tuple[str, Dict[str, Any]]] = []
-    for req_key in normalized_keys:
-        for existing in other_resources:
-            if str(existing.get("key", "")).strip().lower() == req_key:
-                collisions.append((req_key, existing))
+    held_by_other: Dict[str, Dict[str, Any]] = {
+        str(existing.get("key", "")).strip().lower(): existing
+        for existing in other_resources
+    }
+    if any_pool:
+        # Pool checkout mode: pick the first candidate not held by another active seat.
+        free_key = next((k for k in normalized_keys if k not in held_by_other), None)
+        if free_key is not None:
+            keys_to_reserve = [free_key]
+            collisions: List[Tuple[str, Dict[str, Any]]] = []
+        else:
+            keys_to_reserve = []
+            collisions = [(k, held_by_other[k]) for k in normalized_keys if k in held_by_other]
+    else:
+        # All-keys mode: fail closed if any requested key is held by another seat.
+        keys_to_reserve = normalized_keys
+        collisions = [
+            (req_key, existing)
+            for req_key in normalized_keys
+            for existing in other_resources
+            if str(existing.get("key", "")).strip().lower() == req_key
+        ]
 
     if collisions:
         if getattr(args, "json", False):
@@ -2294,7 +2387,7 @@ def cmd_reserve(args: argparse.Namespace) -> int:
     created = _record_seat_resources(
         seat_id=seat_id,
         presence=presence,
-        keys=normalized_keys,
+        keys=keys_to_reserve,
         ttl_minutes=ttl_minutes,
         reason=clean_reason,
         chunk=chunk_id,
@@ -2302,8 +2395,8 @@ def cmd_reserve(args: argparse.Namespace) -> int:
     if getattr(args, "json", False):
         print(json.dumps({"ok": True, "seat_id": seat_id, "reserved": created}, indent=2))
         return 0
-    print(f"Seat {seat_id} reserved {len(normalized_keys)} resource(s) (TTL {ttl_minutes}m):")
-    for key in normalized_keys:
+    print(f"Seat {seat_id} reserved {len(keys_to_reserve)} resource(s) (TTL {ttl_minutes}m):")
+    for key in keys_to_reserve:
         print(f"  - {key}")
     return 0
 
@@ -2312,7 +2405,7 @@ def cmd_unreserve(args: argparse.Namespace) -> int:
     """Release a specific resource reservation or all reservations held by this seat.
 
     Args:
-        args: Parsed CLI arguments (key, all, seat).
+        args: Parsed CLI arguments (key, local, all, seat).
 
     Returns:
         int: Process exit code (0 on success).
@@ -2334,15 +2427,128 @@ def cmd_unreserve(args: argparse.Namespace) -> int:
     # Step 3: Require --key when --all is not passed and remove matching key.
     if not args.key:
         raise SystemExit("Error: specify --key <resource> or --all.")
-    target = normalize_resource_key(args.key)
-    current = read_json_safe(res_path)
-    raw_items = current.get("resources") if isinstance(current, dict) else []
-    items = [r for r in raw_items if isinstance(r, dict)] if isinstance(raw_items, list) else []
-    remaining = [r for r in items if str(r.get("key", "")).strip().lower() != target]
-    atomic_write_json(res_path, {"seat_id": seat_id, "resources": remaining})
-    touch_seat_heartbeat(seat_id, presence)
+    local_scope = bool(getattr(args, "local", False))
+    host_label = str(presence.get("host", "workstation"))
+    target = scope_resource_key(args.key, host_label, local_scope)
+    _remove_seat_resources(seat_id, presence, [target])
     print(f"Released resource '{target}' for {seat_id}.")
     return 0
+
+
+def cmd_lease(args: argparse.Namespace) -> int:
+    """Acquire exclusive resource(s), run a command, and always release on exit.
+
+    Designed for shared machine-local runtime resources (local DB stacks,
+    booted emulators/simulators, GPUs) where only one worker may hold a
+    resource at a time and a crashed command must never leave the lock behind.
+
+    Exports MAGI_LEASED_RESOURCE, MAGI_LEASED_RESOURCES, MAGI_LEASE_SEAT, and
+    MAGI_LEASE_HOST into the child process environment.
+
+    Args:
+        args: Parsed CLI arguments (items, local, any, wait, ttl, reason, chunk, seat).
+
+    Returns:
+        int: Child command exit code, or 1 if acquisition failed/timed out.
+    """
+    # Step 1: Verify layout, STOP brake, TTL/wait bounds, and local seat ownership.
+    ensure_layout()
+    check_stop_brake()
+    config = load_config()
+    seat_id, token = resolve_local_seat(args.seat)
+    presence = verify_seat_ownership(seat_id, token)
+
+    if args.ttl is not None:
+        ttl_minutes = int(args.ttl)
+    else:
+        ttl_minutes = int(config.get("default_claim_ttl_minutes", 60))
+    if not (MIN_CLAIM_TTL_MINUTES <= ttl_minutes <= MAX_CLAIM_TTL_MINUTES):
+        raise SystemExit(
+            f"Error: --ttl must be between {MIN_CLAIM_TTL_MINUTES} and "
+            f"{MAX_CLAIM_TTL_MINUTES} minutes (got {ttl_minutes})."
+        )
+    wait_seconds = float(getattr(args, "wait", 0.0) or 0.0)
+    if wait_seconds < 0.0 or wait_seconds > 3600.0:
+        raise SystemExit(f"Error: --wait must be between 0 and 3600 seconds (got {wait_seconds}).")
+
+    # Step 2: Split positional remainder on '--' into resource key(s) and wrapped command.
+    raw_items = list(getattr(args, "items", []) or [])
+    if "--" not in raw_items:
+        raise SystemExit(
+            "Error: separate resource key(s) and command with '--' "
+            "(e.g. lease --local db:local -- pytest)."
+        )
+    sep_idx = raw_items.index("--")
+    raw_keys = raw_items[:sep_idx]
+    command = raw_items[sep_idx + 1 :]
+    if not raw_keys:
+        raise SystemExit("Error: specify at least one resource key before '--'.")
+    if not command:
+        raise SystemExit("Error: provide a command after '--' (e.g. lease db:local -- pytest).")
+
+    chunk_id = sanitize_slug(args.chunk, "chunk id") if getattr(args, "chunk", "") else ""
+    clean_reason = sanitize_display_text(args.reason or "lease", max_chars=256).strip()
+    local_scope = bool(getattr(args, "local", False))
+    any_pool = bool(getattr(args, "any", False))
+    host_label = str(presence.get("host", "workstation"))
+    candidate_keys = list(
+        dict.fromkeys(scope_resource_key(k, host_label, local_scope) for k in raw_keys)
+    )
+
+    # Step 3: Poll until requested resource(s) (or any pool member) are free or wait expires.
+    deadline = time.monotonic() + wait_seconds
+    acquired_keys: List[str] = []
+    last_collisions: List[Tuple[str, Dict[str, Any]]] = []
+    while True:
+        check_stop_brake()
+        other_resources = [r for r in collect_active_resources() if r["seat_id"] != seat_id]
+        held_by_other: Dict[str, Dict[str, Any]] = {
+            str(existing.get("key", "")).strip().lower(): existing
+            for existing in other_resources
+        }
+        if any_pool:
+            free_key = next((k for k in candidate_keys if k not in held_by_other), None)
+            if free_key is not None:
+                acquired_keys = [free_key]
+                break
+            last_collisions = [(k, held_by_other[k]) for k in candidate_keys if k in held_by_other]
+        else:
+            last_collisions = [(k, held_by_other[k]) for k in candidate_keys if k in held_by_other]
+            if not last_collisions:
+                acquired_keys = candidate_keys
+                break
+        if time.monotonic() >= deadline:
+            print("LEASE REFUSED -- Resource(s) busy:")
+            for req_key, existing in last_collisions:
+                print(
+                    f"  - '{sanitize_display_text(req_key)}' held by "
+                    f"{sanitize_display_text(existing.get('seat_id', '?'))} "
+                    f"(expires={sanitize_display_text(str(existing.get('expires_at', '?')))})"
+                )
+            return 1
+        time.sleep(min(0.25, max(0.05, deadline - time.monotonic())))
+
+    # Step 4: Record the lease, execute the command, and always release in finally.
+    _record_seat_resources(
+        seat_id=seat_id,
+        presence=presence,
+        keys=acquired_keys,
+        ttl_minutes=ttl_minutes,
+        reason=clean_reason,
+        chunk=chunk_id,
+    )
+    child_env = os.environ.copy()
+    child_env["MAGI_LEASED_RESOURCE"] = acquired_keys[0]
+    child_env["MAGI_LEASED_RESOURCES"] = ",".join(acquired_keys)
+    child_env["MAGI_LEASE_SEAT"] = seat_id
+    child_env["MAGI_LEASE_HOST"] = host_label
+    try:
+        completed = subprocess.run(command, env=child_env, check=False)
+        return int(completed.returncode)
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        _remove_seat_resources(seat_id, presence, acquired_keys)
 
 
 def cmd_resources(args: argparse.Namespace) -> int:
@@ -3529,21 +3735,54 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_reserve = sub.add_parser(
         "reserve",
-        help="Reserve shared non-file resources (ports, migrations, test DBs, flags).",
+        help="Reserve shared non-file resources (ports, migrations, local DB stacks, emulators).",
     )
-    p_reserve.add_argument("keys", nargs="+", help="Resource key(s) (e.g. port:5432 migration:0042)")
+    p_reserve.add_argument("keys", nargs="+", help="Resource key(s) (e.g. port:5432 db:local)")
     p_reserve.add_argument("--ttl", type=int, default=None, help="Reservation lease in minutes (1-1440)")
     p_reserve.add_argument("--reason", default="", help="Short reason for reserving these resources")
     p_reserve.add_argument("--chunk", default="", help="Optional chunk slug for attribution")
+    p_reserve.add_argument(
+        "--local",
+        action="store_true",
+        help="Scope resource key(s) to this seat's host machine (host:<host>:<key>)",
+    )
+    p_reserve.add_argument(
+        "--any",
+        action="store_true",
+        help="Pool checkout: reserve the first free candidate key instead of all keys",
+    )
     p_reserve.add_argument("--seat", default=None, help="Seat ID")
     p_reserve.add_argument("--json", action="store_true", help="Output JSON")
     p_reserve.set_defaults(func=cmd_reserve)
 
     p_unreserve = sub.add_parser("unreserve", help="Release non-file resource reservations held by your seat.")
     p_unreserve.add_argument("--key", default="", help="Specific resource key to release")
+    p_unreserve.add_argument(
+        "--local",
+        action="store_true",
+        help="Scope --key to this seat's host machine (host:<host>:<key>)",
+    )
     p_unreserve.add_argument("--all", action="store_true", help="Release all resource reservations")
     p_unreserve.add_argument("--seat", default=None, help="Seat ID")
     p_unreserve.set_defaults(func=cmd_unreserve)
+
+    p_lease = sub.add_parser(
+        "lease",
+        help="Acquire exclusive resource(s), run a command, and auto-release on exit/crash.",
+    )
+    p_lease.add_argument("--local", action="store_true", help="Scope key(s) to this seat's host machine")
+    p_lease.add_argument("--any", action="store_true", help="Acquire the first free candidate from keys")
+    p_lease.add_argument("--wait", type=float, default=0.0, help="Seconds to wait if busy (0-3600)")
+    p_lease.add_argument("--ttl", type=int, default=None, help="Lease TTL in minutes (1-1440)")
+    p_lease.add_argument("--reason", default="", help="Short reason for this lease")
+    p_lease.add_argument("--chunk", default="", help="Optional chunk slug for attribution")
+    p_lease.add_argument("--seat", default=None, help="Seat ID")
+    p_lease.add_argument(
+        "items",
+        nargs=argparse.REMAINDER,
+        help="Resource key(s), followed by '--', followed by the command to run",
+    )
+    p_lease.set_defaults(func=cmd_lease)
 
     p_resources = sub.add_parser("resources", help="List all active non-file resource reservations.")
     p_resources.add_argument("--prefix", default="", help="Optional key prefix filter (e.g. port:)")

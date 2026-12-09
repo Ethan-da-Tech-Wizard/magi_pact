@@ -458,6 +458,84 @@ class TestMagi0ResourcesAndSequences(unittest.TestCase):
         self.assertIn("[PASS] Resource Collisions", proc.stdout)
         self.assertNotIn("Unit Tests", proc.stdout)
 
+    # --------------------------------------------------------------------------
+    # Per-Machine (--local), Pool Checkout (--any), and Auto-Release Lease
+    # --------------------------------------------------------------------------
+    def test_local_host_scope_pool_any_and_lease_auto_release(self) -> None:
+        """Verify --local per-machine isolation, --any pool checkout, and lease auto-release."""
+        # Step 1: Seat Magi 1 & Magi 2 on 'archbox', and Magi 3 on 'macbook-air'.
+        self.assertEqual(self._run_cli(["sit", "--cli", "claude", "--host", "archbox"])[0], 0)
+        self.assertEqual(self._run_cli(["sit", "--cli", "codex", "--host", "archbox"])[0], 0)
+        self.assertEqual(self._run_cli(["sit", "--cli", "gemini", "--host", "macbook-air"])[0], 0)
+
+        # Step 2: Magi 1 reserves the local DB stack on 'archbox' using --local scoping.
+        rc1, out1 = self._run_cli(["reserve", "--local", "db:local", "--seat", "1", "--json"])
+        self.assertEqual(rc1, 0)
+        self.assertEqual(json.loads(out1)["reserved"][0]["key"], "host:archbox:db:local")
+
+        # Magi 2 on the same host ('archbox') must be refused (one holder per machine).
+        rc2, _ = self._run_cli(["reserve", "--local", "db:local", "--seat", "2", "--json"])
+        self.assertEqual(rc2, 1)
+
+        # Magi 3 on a different host ('macbook-air') must succeed independently.
+        rc3, out3 = self._run_cli(["reserve", "--local", "db:local", "--seat", "3", "--json"])
+        self.assertEqual(rc3, 0)
+        self.assertEqual(json.loads(out3)["reserved"][0]["key"], "host:macbook-air:db:local")
+
+        # Step 3: Pool checkout (--any) hands Magi 1 the first free simulator on 'archbox'.
+        rc_p1, out_p1 = self._run_cli(
+            ["reserve", "--local", "--any", "sim:ios-1", "sim:ios-2", "--seat", "1", "--json"]
+        )
+        self.assertEqual(rc_p1, 0)
+        self.assertEqual(json.loads(out_p1)["reserved"][0]["key"], "host:archbox:sim:ios-1")
+
+        # Pool checkout (--any) hands Magi 2 the second simulator without failing on the first.
+        rc_p2, out_p2 = self._run_cli(
+            ["reserve", "--local", "--any", "sim:ios-1", "sim:ios-2", "--seat", "2", "--json"]
+        )
+        self.assertEqual(rc_p2, 0)
+        self.assertEqual(json.loads(out_p2)["reserved"][0]["key"], "host:archbox:sim:ios-2")
+
+        # Release sim:ios-1 via unreserve --local so lease can acquire it from the pool.
+        self.assertEqual(
+            self._run_cli(["unreserve", "--local", "--key", "sim:ios-1", "--seat", "1"])[0], 0
+        )
+
+        # Step 4: Lease acquires the free pool simulator, exports MAGI_LEASED_RESOURCE,
+        # propagates the child's non-zero exit code (7), and always releases the lease.
+        probe_out = self.root / "lease_probe.txt"
+        # Run a real Python subprocess inside the lease wrapper that records the leased
+        # resource env var and exits non-zero to verify finally-block cleanup on failure.
+        rc_lease, _ = self._run_cli(
+            [
+                "lease",
+                "--local",
+                "--any",
+                "--seat",
+                "1",
+                "sim:ios-1",
+                "sim:ios-2",
+                "--",
+                sys.executable,
+                "-c",
+                (
+                    "import os, pathlib, sys; "
+                    f"pathlib.Path({str(probe_out)!r}).write_text(os.environ['MAGI_LEASED_RESOURCE']); "
+                    "sys.exit(7)"
+                ),
+            ]
+        )
+        # Confirm child exit code propagation and exact leased device env var.
+        self.assertEqual(rc_lease, 7)
+        self.assertEqual(probe_out.read_text(encoding="utf-8"), "host:archbox:sim:ios-1")
+
+        # Step 5: Verify sim:ios-1 was auto-released while Magi 1's pre-existing db:local survived.
+        # Unrelated reservations owned by Magi 1 and Magi 2 must remain intact after lease exit.
+        active_keys = {r["key"] for r in magi.collect_active_resources()}
+        self.assertNotIn("host:archbox:sim:ios-1", active_keys)
+        self.assertIn("host:archbox:db:local", active_keys)
+        self.assertIn("host:archbox:sim:ios-2", active_keys)
+
 
 if __name__ == "__main__":
     unittest.main()
