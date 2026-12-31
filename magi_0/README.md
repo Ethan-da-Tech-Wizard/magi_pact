@@ -28,6 +28,40 @@
 
 ---
 
+## Try two seats without touching a live room
+
+From the **repository root**, run this check with Python 3.9 or newer.
+
+```sh
+python3 tests/test_solo_onboarding.py
+```
+
+An `OK` result means two demo seats joined a temporary room, the second
+seat was refused a file already claimed by the first, and the second
+could claim it after the first left. The temporary room is removed on exit.
+This checks sequential claims on one machine. Simultaneous writes or
+delayed sync between devices still require coordination.
+
+To start your own room in a fresh checkout, run these commands from the repository root.
+
+```sh
+cd magi_0
+python3 magi.py sit --cli editor
+python3 magi.py who
+```
+
+Keep the printed seat number. When multiple agents share a checkout,
+pass `--seat N` on every claim, inbox and leave command. The most recent
+login changes the default seat. Use generic labels and keep session files,
+room data and real work plans out of public commits.
+
+Before coding, document the objective, inputs, full pseudocode, failure
+cases and acceptance tests. Claim each exact file, then reread it.
+If refused, wait or prepare a separate patch. Explain assumptions and
+failure handling in comments. Compare the original bytes before replacing
+a file and test the result before releasing it. A CLI claim by itself
+cannot stop an editor writing directly.
+
 ## 1-Command Quick Start (`tap_in.py`)
 
 ```bash
