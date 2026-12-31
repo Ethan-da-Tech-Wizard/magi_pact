@@ -102,8 +102,13 @@ class TestMagiSetup(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp) / "hook_repo"
             repo.mkdir()
-            # Initialize a real git repository so .git/hooks exists.
-            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            # Initialize a real git repository with an empty templateDir so global
+            # user pre-push hooks do not pre-populate .git/hooks during the test.
+            subprocess.run(
+                ["git", "-c", "init.templateDir=", "-C", str(repo), "init", "-b", "main"],
+                check=True,
+                capture_output=True,
+            )
             r1 = magi_setup.bootstrap_route("magi_0", repo, install_hooks=True)
             self.assertEqual(r1["pre_push_hook"], "installed")
             hook_file = repo / ".git" / "hooks" / "pre-push"
