@@ -62,6 +62,57 @@ failure handling in comments. Compare the original bytes before replacing
 a file and test the result before releasing it. A CLI claim by itself
 cannot stop an editor writing directly.
 
+## Guard a Python edit locally
+
+From `magi_0/`, use your own seat number throughout. This example assumes
+seat 1 in a fresh room. Claim the target before drafting the replacement.
+
+```sh
+python3 magi.py claim --seat 1 example.py
+```
+
+Create `.magi_local/plan-1.md` with the following Markdown headings in order.
+Fill each section with at least five words describing your actual change.
+
+```markdown
+## Objective
+Return the available capacity after reserving one slot.
+## Inputs
+Read the configured nonnegative integer slot count.
+## Pseudocode
+Subtract one slot and clamp the result at zero.
+## Failures
+Reject negative counts before computing remaining capacity.
+## Verification
+Test zero, one, multiple and negative slot counts.
+```
+
+Record the plan and original file **before writing code**.
+
+```sh
+python3 planned_edit.py begin --seat 1 example.py
+```
+
+Prepare the complete UTF-8 replacement separately in
+`.magi_local/candidate.py`. At least 25% of added nonblank lines must be
+distinct full-line comments of four or more words. Explain the reasoning
+behind assumptions and failure handling. Apply it from a POSIX shell.
+
+```sh
+python3 planned_edit.py apply --seat 1 example.py < .magi_local/candidate.py
+```
+
+Test your change before releasing the claim. If the plan, claim or file
+changed, compare both versions and reconcile them before running `begin`
+again. Each successful apply consumes its receipt. Running `begin` replaces
+the previous baseline. Keep `.magi_local/` private.
+
+This optional command serializes local participants using it. Direct
+editor writes, independent clones and delayed sync can still race. A
+crash can leave `.magi_local/planned-edit.lock`. Verify no writer remains
+before removing that empty directory. Review the plan and code yourself,
+since structural checks cannot determine whether explanations are correct.
+
 ## 1-Command Quick Start (`tap_in.py`)
 
 ```bash
